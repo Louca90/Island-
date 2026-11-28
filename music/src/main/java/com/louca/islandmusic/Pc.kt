@@ -40,16 +40,22 @@ object Pc {
         val a = addr.trim().removePrefix("http://").trimEnd('/').let { if (':' in it) it else "$it:8765" }
         address.value = a; code.value = c.trim()
         prefs?.edit()?.putString("addr", a)?.putString("code", c.trim())?.apply()
-        online.value = null
+        online.value = null; fails = 0; wasOnline.value = false
     }
 
     fun forget() { save("", ""); address.value = ""; code.value = "" }
 
+    /** Consecutive failed requests: one hiccup (a slow answer, Wi-Fi blip) must not throw you back to setup. */
+    @Volatile private var fails = 0
+    /** Connected at least once since the address was saved: then a drop shows "reconnecting", not the setup screen. */
+    val wasOnline = MutableStateFlow(false)
+
     private suspend fun req(method: String, path: String, body: JSONObject? = null): JSONObject? = withContext(Dispatchers.IO) {
         if (!configured) return@withContext null
-        runCatching {
+        var unauthorized = false
+        val res = runCatching {
             val c = URL("http://${address.value}$path").openConnection() as HttpURLConnection
-            c.requestMethod = method; c.connectTimeout = 2500; c.readTimeout = 4000
+            c.requestMethod = method; c.connectTimeout = 3000; c.readTimeout = 8000
             c.setRequestProperty("X-Code", code.value)
             if (body != null) {
                 c.doOutput = true; c.setRequestProperty("Content-Type", "application/json")
@@ -57,14 +63,19 @@ object Pc {
             }
             val ok = c.responseCode
             val txt = (if (ok >= 400) c.errorStream else c.inputStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
-            if (ok == 401) { error.value = "Code incorrect : regarde celui affiché dans la fenêtre Island PC."; online.value = false; null }
-            else { error.value = ""; JSONObject(txt) }
+            if (ok == 401) { unauthorized = true; null } else JSONObject(txt)
         }.onFailure { e ->
             error.value = when (e) {
-                is java.net.SocketTimeoutException, is java.net.ConnectException -> "Le PC ne répond pas : autorise Island PC dans le pare-feu Windows (réseaux privés) et vérifie le même Wi-Fi."
+                is java.net.SocketTimeoutException, is java.net.ConnectException -> "Le PC ne répond pas : autorise Island PC dans le pare-feu Windows (réseaux privés) et vérifie le même réseau."
                 else -> "Connexion impossible : ${e.javaClass.simpleName} ${e.message ?: ""}".trim()
             }
-        }.getOrNull().also { if (it == null && online.value != false) online.value = false }
+        }.getOrNull()
+        when {
+            unauthorized -> { error.value = "Code incorrect : regarde celui affiché dans la fenêtre Island PC."; wasOnline.value = false; online.value = false }
+            res != null -> { fails = 0; error.value = ""; online.value = true; wasOnline.value = true }
+            else -> if (++fails >= 4) online.value = false
+        }
+        res
     }
 
     val error = MutableStateFlow("")
@@ -101,9 +112,8 @@ object Pc {
     }
 
     suspend fun hello() {
-        val r = req("GET", "/hello")
-        online.value = r != null
-        pcName.value = r?.optString("name") ?: ""
+        val r = req("GET", "/hello") ?: return
+        pcName.value = r.optString("name")
     }
 
     suspend fun refreshButtons() {

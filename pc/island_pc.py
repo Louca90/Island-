@@ -175,42 +175,55 @@ def pretty(exe: str):
 
 # ------------------------------------------------------------------ Claude Code session, live
 
-def claude_feed(since: int):
-    """Last messages of the most recent Claude Code session (~/.claude/projects/*/*.jsonl)."""
+_feed_cache = {"key": None, "val": None}
+_feed_lock = threading.Lock()
+
+
+def _tail_lines(path, max_bytes=600_000):
+    """Only the end of the session file: they grow to tens of MB."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as fh:
+        if size > max_bytes:
+            fh.seek(size - max_bytes)
+            fh.readline()  # drop the cut line
+        return fh.read().decode("utf-8", errors="replace").splitlines()
+
+
+def claude_feed(since: int = 0):
+    """Last messages of the most recent Claude Code session (~/.claude/projects/*/*.jsonl). Cached until the file changes."""
     files = glob.glob(os.path.join(os.path.expanduser("~"), ".claude", "projects", "*", "*.jsonl"))
     if not files:
         return {"active": False, "title": "", "items": [], "next": 0}
     f = max(files, key=os.path.getmtime)
-    with open(f, encoding="utf-8", errors="replace") as fh:
-        lines = fh.readlines()
-    items, title = [], ""
-    for i, line in enumerate(lines):
-        try:
-            e = json.loads(line)
-        except Exception:
-            continue
-        title = os.path.basename(e.get("cwd", "")) or title
-        if i < since:
-            continue
-        msg = e.get("message") or {}
-        role = e.get("type")
-        content = msg.get("content")
-        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
-        for b in blocks:
-            if not isinstance(b, dict):
+    st = os.stat(f)
+    key = (f, st.st_mtime, st.st_size)
+    with _feed_lock:
+        if _feed_cache["key"] == key:
+            v = dict(_feed_cache["val"]); v["active"] = time.time() - st.st_mtime < 60
+            return v
+        items, title = [], ""
+        for line in _tail_lines(f):
+            try:
+                e = json.loads(line)
+            except Exception:
                 continue
-            if b.get("type") == "text" and b.get("text", "").strip():
-                items.append({"i": i, "role": role, "kind": "text", "text": b["text"].strip()[:900]})
-            elif b.get("type") == "tool_use":
-                inp = b.get("input") or {}
-                detail = inp.get("command") or inp.get("file_path") or inp.get("pattern") or inp.get("description") or ""
-                items.append({"i": i, "role": "assistant", "kind": "tool", "text": f"{b.get('name')} {detail}"[:300]})
-    return {
-        "active": time.time() - os.path.getmtime(f) < 60,
-        "title": title,
-        "items": items[-60:],
-        "next": len(lines),
-    }
+            title = os.path.basename(e.get("cwd", "")) or title
+            msg = e.get("message") or {}
+            role = e.get("type")
+            content = msg.get("content")
+            blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
+            for b in blocks:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "text" and b.get("text", "").strip():
+                    items.append({"role": role, "kind": "text", "text": b["text"].strip()[:900]})
+                elif b.get("type") == "tool_use":
+                    inp = b.get("input") or {}
+                    detail = inp.get("command") or inp.get("file_path") or inp.get("pattern") or inp.get("description") or ""
+                    items.append({"role": "assistant", "kind": "tool", "text": f"{b.get('name')} {detail}"[:300]})
+        val = {"active": time.time() - st.st_mtime < 60, "title": title, "items": items[-60:], "next": 0}
+        _feed_cache["key"], _feed_cache["val"] = key, val
+        return val
 
 
 # ------------------------------------------------------------------ HTTP API

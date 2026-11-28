@@ -1278,9 +1278,15 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
         if (!Pc.configured) return@LaunchedEffect
         Pc.hello(); Pc.refreshButtons()
         var n = 0
-        while (true) { Pc.refreshClaude(); if (n++ % 10 == 0 && Pc.online.value != true) { Pc.hello(); Pc.refreshButtons() }; delay(1200) }
+        while (true) {
+            if (n++ % 8 == 0 && (Pc.online.value != true || Pc.buttons.value.isEmpty())) { Pc.hello(); Pc.refreshButtons() }
+            Pc.refreshClaude()
+            delay(1500)
+        }
     }
-    if (!Pc.configured || online == false) { PcSetup(online == false && Pc.configured); return }
+    val wasOnline by Pc.wasOnline.collectAsState()
+    // setup only if never connected (or wrong code); a drop after that just shows "reconnecting"
+    if (!Pc.configured || (online == false && !wasOnline)) { PcSetup(online == false && Pc.configured); return }
     val deck: @Composable (Modifier) -> Unit = { m ->
         androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
             androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (landscape) 4 else 3), m,
@@ -1293,6 +1299,7 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
     if (landscape) Row(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PcHeader { Pc.mixerOpen.value = true }
+            Reconnecting(online == false)
             deck(Modifier.weight(1f))
         }
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1301,9 +1308,21 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
         }
     } else Column(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         PcHeader { Pc.mixerOpen.value = true }
+        Reconnecting(online == false)
         MiniPlayer(pb, cover)
         deck(Modifier.heightIn(max = 260.dp))
         ClaudeFeed(Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun Reconnecting(show: Boolean) {
+    AnimatedVisibility(show) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x33FFB340)).padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Reconnexion au PC…", color = Color(0xFFFFB340), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("Changer", color = Color.White.copy(alpha = .7f), fontSize = 13.sp, modifier = Modifier.clickable { Pc.wasOnline.value = false })
+        }
     }
 }
 
