@@ -125,6 +125,7 @@ import com.louca.islandmusic.ui.SkipIcon
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.max
+import com.louca.islandmusic.ui.LocalIconPhase
 
 private const val SPOTIFY = "com.spotify.music"
 private val Num = TextStyle(fontFeatureSettings = "tnum")
@@ -329,6 +330,7 @@ private fun PlayerScreen() {
     val problem by Spotify.problem.collectAsState()
     var devicesOpen by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var widgetOpen by remember { mutableStateOf(false) }
 
     // Poll while the app is on screen. The Web API works whatever Android does to the Spotify app on this phone.
     LifecycleResumeEffect(Unit) {
@@ -371,13 +373,25 @@ private fun PlayerScreen() {
 
     Box(Modifier.fillMaxSize()) {
         DepthBackdrop(cover, accent, pb?.playing == true)
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = if (landscape) 28.dp else 20.dp)) {
-            val openDevices = { devicesOpen = true; Spotify.scope.launch { Spotify.refreshDevices() }; Unit }
-            val extras: @Composable () -> Unit = { DeviceButton(pb?.device, openDevices); MenuButton { menu = true } }
-            if (pb == null || track == null) {
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) { extras() }
-                NothingPlaying(problem, openDevices)
-            } else if (landscape) Landscape(pb!!, track, cover, accent, extras) else Portrait(pb!!, track, cover, accent, extras)
+        // swipe sideways: player · big clock & calendar · library
+        val pager = androidx.compose.foundation.pager.rememberPagerState(pageCount = { 3 })
+        androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = if (landscape) 28.dp else 20.dp)) {
+                val openDevices = { devicesOpen = true; Spotify.scope.launch { Spotify.refreshDevices() }; Unit }
+                val extras: @Composable () -> Unit = { DeviceButton(pb?.device, openDevices); MenuButton { menu = true } }
+                when (page) {
+                    1 -> ClockPage(pb, cover, landscape)
+                    2 -> LibraryPage(landscape)
+                    else -> if (pb == null || track == null) {
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) { extras() }
+                        NothingPlaying(problem, openDevices)
+                    } else if (landscape) Landscape(pb!!, track, cover, accent, extras) else Portrait(pb!!, track, cover, accent, extras)
+                }
+            }
+        }
+        PageDots(pager.currentPage, 3, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 2.dp))
+        AnimatedVisibility(widgetOpen, enter = fadeIn(tween(220)), exit = fadeOut(tween(220))) {
+            WidgetScreen { widgetOpen = false }
         }
         AnimatedVisibility(devicesOpen, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
             DeviceSheet { devicesOpen = false }
@@ -387,6 +401,9 @@ private fun PlayerScreen() {
                 Text("Island Music", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text("Android ferme Spotify ? Mets-le en batterie « Non restreinte » : il ne sera plus tué en arrière-plan.",
                     color = Color.White.copy(alpha = .7f), fontSize = 14.sp)
+                Pill("Personnaliser le widget", Color.White.copy(alpha = .12f), Color.White, modifier = Modifier.fillMaxWidth()) {
+                    menu = false; widgetOpen = true
+                }
                 Pill("Batterie de Spotify", Color.White.copy(alpha = .12f), Color.White, modifier = Modifier.fillMaxWidth()) {
                     ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$SPOTIFY")))
                 }
@@ -973,4 +990,304 @@ private fun MovingBackdrop(accent: Color, playing: Boolean) {
 private fun fmt(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}
+
+
+// ------------------------------------------------------------------ pages: clock & calendar, library
+
+@Composable
+private fun PageDots(current: Int, n: Int, modifier: Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        repeat(n) { i ->
+            val w by animateFloatAsState(if (i == current) 18f else 6f, tween(260), label = "dot")
+            Box(Modifier.size(w.dp, 6.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = if (i == current) .8f else .3f)))
+        }
+    }
+}
+
+private data class Ev(val title: String, val start: Long, val allDay: Boolean, val color: Int)
+
+private fun loadEvents(ctx: Context): List<Ev> {
+    if (ctx.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) != android.content.pm.PackageManager.PERMISSION_GRANTED) return emptyList()
+    val now = System.currentTimeMillis()
+    val uri = android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon()
+        .let { android.content.ContentUris.appendId(it, now - 3_600_000); android.content.ContentUris.appendId(it, now + 7 * 86_400_000L); it.build() }
+    val out = ArrayList<Ev>()
+    runCatching {
+        ctx.contentResolver.query(uri, arrayOf(
+            android.provider.CalendarContract.Instances.TITLE, android.provider.CalendarContract.Instances.BEGIN,
+            android.provider.CalendarContract.Instances.END, android.provider.CalendarContract.Instances.ALL_DAY,
+            android.provider.CalendarContract.Instances.DISPLAY_COLOR,
+        ), null, null, android.provider.CalendarContract.Instances.BEGIN + " ASC")?.use { c ->
+            while (c.moveToNext() && out.size < 5) {
+                if (c.getLong(2) < now) continue
+                out += Ev(c.getString(0) ?: "(sans titre)", c.getLong(1), c.getInt(3) == 1, c.getInt(4))
+            }
+        }
+    }
+    return out
+}
+
+/** Big time, the month at a glance, what's next in the agenda, and the song underneath. */
+@Composable
+private fun ClockPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Boolean) {
+    val ctx = LocalContext.current
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000 - now % 1000) } }
+    var calOk by remember { mutableStateOf(ctx.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { calOk = it }
+    val day = now / 86_400_000L
+    val events = remember(calOk, day, now / 300_000) { loadEvents(ctx) }
+    val fr = java.util.Locale.FRANCE
+    val time = java.text.SimpleDateFormat("HH:mm", fr).format(java.util.Date(now))
+    val date = java.text.SimpleDateFormat("EEEE d MMMM", fr).format(java.util.Date(now)).replaceFirstChar { it.uppercase() }
+
+    val clock: @Composable () -> Unit = {
+        Column {
+            Text(time, color = Color.White, fontSize = if (landscape) 120.sp else 104.sp, fontWeight = FontWeight.Light, style = Num,
+                lineHeight = if (landscape) 120.sp else 104.sp)
+            Text(date, color = Color.White.copy(alpha = .7f), fontSize = 22.sp)
+        }
+    }
+    val agenda: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            MonthGrid(now)
+            if (!calOk) Pill("Afficher mon agenda", Color.White.copy(alpha = .12f), Color.White) { ask.launch(android.Manifest.permission.READ_CALENDAR) }
+            else if (events.isEmpty()) Text("Rien de prévu cette semaine", color = Color.White.copy(alpha = .5f), fontSize = 15.sp)
+            else events.forEach { e ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(4.dp, 30.dp).clip(RoundedCornerShape(2.dp)).background(if (e.color != 0) Color(e.color) else Green))
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(e.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(evWhen(e, now), color = Color.White.copy(alpha = .55f), fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+    if (landscape) Row(Modifier.fillMaxSize().padding(bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { clock(); Spacer(Modifier.height(24.dp)); MiniPlayer(pb, cover) }
+        Spacer(Modifier.width(36.dp))
+        Box(Modifier.weight(.8f)) { agenda() }
+    } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 40.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
+        clock(); agenda(); MiniPlayer(pb, cover)
+    }
+}
+
+private fun evWhen(e: Ev, now: Long): String {
+    val fr = java.util.Locale.FRANCE
+    val d = java.util.Calendar.getInstance().apply { timeInMillis = e.start }
+    val today = java.util.Calendar.getInstance().apply { timeInMillis = now }
+    val sameDay = d.get(java.util.Calendar.DAY_OF_YEAR) == today.get(java.util.Calendar.DAY_OF_YEAR) && d.get(java.util.Calendar.YEAR) == today.get(java.util.Calendar.YEAR)
+    today.add(java.util.Calendar.DAY_OF_YEAR, 1)
+    val tomorrow = d.get(java.util.Calendar.DAY_OF_YEAR) == today.get(java.util.Calendar.DAY_OF_YEAR)
+    val dayTxt = when { sameDay -> "Aujourd'hui"; tomorrow -> "Demain"; else -> java.text.SimpleDateFormat("EEEE d", fr).format(java.util.Date(e.start)).replaceFirstChar { it.uppercase() } }
+    return if (e.allDay) "$dayTxt · toute la journée" else dayTxt + " · " + java.text.SimpleDateFormat("HH:mm", fr).format(java.util.Date(e.start))
+}
+
+@Composable
+private fun MonthGrid(now: Long) {
+    val cal = java.util.Calendar.getInstance(java.util.Locale.FRANCE).apply { timeInMillis = now }
+    val today = cal.get(java.util.Calendar.DAY_OF_MONTH)
+    val month = java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.FRANCE).format(java.util.Date(now)).replaceFirstChar { it.uppercase() }
+    cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
+    val lead = (cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7  // Monday first
+    val days = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+    Column(Modifier.widthIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(month, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Row { listOf("L", "M", "M", "J", "V", "S", "D").forEach { Text(it, color = Color.White.copy(alpha = .45f), fontSize = 12.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center) } }
+        val cells = lead + days
+        for (row in 0 until (cells + 6) / 7) Row {
+            for (col in 0 until 7) {
+                val d = row * 7 + col - lead + 1
+                Box(Modifier.weight(1f).height(32.dp), contentAlignment = Alignment.Center) {
+                    if (d in 1..days) {
+                        if (d == today) Box(Modifier.size(30.dp).clip(RoundedCornerShape(15.dp)).background(Color.White))
+                        Text("$d", color = if (d == today) Color.Black else Color.White.copy(alpha = if (d < today) .4f else .85f),
+                            fontSize = 14.sp, fontWeight = if (d == today) FontWeight.Bold else FontWeight.Normal, style = Num)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The song, small, so the clock page still controls the music. */
+@Composable
+private fun MiniPlayer(pb: Playback?, cover: android.graphics.Bitmap?) {
+    val t = pb?.track ?: return
+    Row(
+        Modifier.fillMaxWidth().widthIn(max = 460.dp).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = .1f)).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .08f))) {
+            if (cover != null) Image(cover.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(t.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(t.artists.joinToString(", "), color = Color.White.copy(alpha = .55f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Tap(48.dp, if (pb.playing) "Pause" else "Lecture", { Spotify.playPause() }) { PlayPauseIcon(pb.playing, Color.White, 26.dp) }
+    }
+}
+
+@Composable
+private fun LibraryPage(landscape: Boolean) {
+    val lists by Spotify.playlists.collectAsState()
+    val liked by Spotify.likedTracks.collectAsState()
+    LaunchedEffect(Unit) { Spotify.refreshLibrary() }
+    val cols = if (landscape) 5 else 2
+    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+        columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(cols),
+        contentPadding = PaddingValues(top = 16.dp, bottom = 30.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+            Text("Bibliothèque", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        }
+        item {
+            LibTile("Titres likés", "${liked.size}${if (liked.size >= 50) "+" else ""} titres", null,
+                Brush.linearGradient(listOf(Color(0xFF4A2FBD), Color(0xFF8E7CF0)))) { Spotify.playLiked() }
+        }
+        items(lists.size) { i ->
+            val p = lists[i]
+            LibTile(p.name, p.owner.ifBlank { "Playlist" }, p.image, null) { Spotify.playContext(p.uri) }
+        }
+    }
+}
+
+@Composable
+private fun LibTile(title: String, sub: String, image: String?, brush: Brush?, onTap: () -> Unit) {
+    val img by produceState(Covers.cached(image), image) { value = Covers.load(image) }
+    var down by remember { mutableStateOf(false) }
+    val sc by animateFloatAsState(if (down) .95f else 1f, spring(1f, 900f), label = "lt")
+    Column(Modifier.graphicsLayer { scaleX = sc; scaleY = sc }
+        .pointerInput(title) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { onTap() }) }) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
+            .background(brush ?: Brush.linearGradient(listOf(Color.White.copy(alpha = .08f), Color.White.copy(alpha = .08f)))),
+            contentAlignment = Alignment.Center) {
+            if (brush != null) HeartIcon(true, Color.White, Color.White, 44.dp)
+            Crossfade(img, animationSpec = tween(250), label = "li") { b ->
+                if (b != null) Image(b.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(sub, color = Color.White.copy(alpha = .5f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// ------------------------------------------------------------------ widget customisation
+
+private val WBgs = listOf(0xFF0E0F12, 0xFFF4F2F7, 0xFF2A1A55, 0xFF0F2E24, 0xFF3A1414, 0xFF1B2A44).map { it.toInt() }
+private val WAccents = listOf(0xFF1ED760, 0xFFFFFFFF, 0xFFC9B6FF, 0xFFFF9F0A, 0xFF16151A).map { it.toInt() }
+
+@Composable
+private fun WidgetScreen(close: () -> Unit) {
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { WidgetPrefs.load(ctx) }
+    val st by WidgetPrefs.style.collectAsState()
+    val pb by Spotify.playback.collectAsState()
+    val cover by produceState(Covers.cached(pb?.track?.thumb), pb?.track?.thumb) { value = Covers.load(pb?.track?.thumb) }
+    fun set(s: WidgetStyle) = WidgetPrefs.save(ctx, s)
+    BackHandler { close() }
+    Column(
+        Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Tap(44.dp, "Retour", close) {
+                Canvas(Modifier.size(20.dp)) {
+                    val w = size.width
+                    drawLine(Color.White, Offset(w * .65f, w * .2f), Offset(w * .3f, w * .5f), w * .1f, StrokeCap.Round)
+                    drawLine(Color.White, Offset(w * .3f, w * .5f), Offset(w * .65f, w * .8f), w * .1f, StrokeCap.Round)
+                }
+            }
+            Text("Widget", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        }
+        // live preview, drawn like the real widget
+        Box(Modifier.fillMaxWidth().height(250.dp).clip(RoundedCornerShape(28.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF3B2F6E), Color(0xFF151022)))), contentAlignment = Alignment.Center) {
+            WidgetPreview(st, pb, cover)
+        }
+        Section("Fond") {
+            Swatches(WBgs, st.bg) { set(st.copy(bg = it)) }
+        }
+        Section("Opacité du fond · ${st.opacity} %") {
+            androidx.compose.material3.Slider(st.opacity.toFloat(), { set(st.copy(opacity = it.toInt())) }, valueRange = 20f..100f)
+        }
+        Section("Arrondi · ${st.radius}") {
+            androidx.compose.material3.Slider(st.radius.toFloat(), { set(st.copy(radius = it.toInt())) }, valueRange = 10f..40f)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Pastille derrière lecture", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("Sinon juste l'icône, comme dans l'app", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+            }
+            androidx.compose.material3.Switch(st.pill, { set(st.copy(pill = it)) })
+        }
+        AnimatedVisibility(st.pill) {
+            Section("Couleur de la pastille") { Swatches(WAccents, st.accent) { set(st.copy(accent = it)) } }
+        }
+        Text("Fond flou de One UI : Samsung le réserve à ses propres widgets, une app ne peut pas l'utiliser. L'opacité donne un effet proche sur un fond d'écran sombre.",
+            color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+        Pill("Ajouter à l'écran d'accueil", Green, Color.Black, modifier = Modifier.fillMaxWidth()) {
+            val mgr = android.appwidget.AppWidgetManager.getInstance(ctx)
+            if (mgr.isRequestPinAppWidgetSupported) mgr.requestPinAppWidget(android.content.ComponentName(ctx, MusicWidget::class.java), null, null)
+        }
+    }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Text(title, color = Color.White.copy(alpha = .7f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    content()
+}
+
+@Composable
+private fun Swatches(colors: List<Int>, selected: Int, pick: (Int) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        colors.forEach { col ->
+            val on = col == selected
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).background(if (on) Green else Color.White.copy(alpha = .25f))
+                    .padding(if (on) 3.dp else 1.dp).clip(RoundedCornerShape(22.dp)).background(Color(col))
+                    .semantics { contentDescription = "Couleur"; role = Role.Button }
+                    .pointerInput(col) { detectTapGestures { pick(col) } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun WidgetPreview(st: WidgetStyle, pb: Playback?, cover: android.graphics.Bitmap?) {
+    val fg = Color(st.fg)
+    var nextT by remember { mutableIntStateOf(0) }
+    var prevT by remember { mutableIntStateOf(0) }
+    val t = pb?.track
+    Column(
+        Modifier.size(180.dp).clip(RoundedCornerShape(st.radius.dp)).background(Color(st.bgWithAlpha)).padding(13.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Box(Modifier.size(50.dp).clip(RoundedCornerShape((st.radius * .45f).coerceAtLeast(8f).dp)).background(fg.copy(alpha = .13f))) {
+            if (cover != null) Image(cover.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+        Column {
+            Text(t?.name ?: "Midnight City", color = fg, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(t?.artists?.joinToString(", ") ?: "M83", color = fg.copy(alpha = .62f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Tap(40.dp, "Précédent", { prevT++; Spotify.prev() }) { SkipIcon(false, prevT, fg, 24.dp) }
+            Tap(46.dp, "Lecture", { Spotify.playPause() }) {
+                if (st.pill) Box(Modifier.size(46.dp).clip(RoundedCornerShape(23.dp)).background(Color(st.accent)), contentAlignment = Alignment.Center) {
+                    PlayPauseIcon(pb?.playing == true, Color(st.onAccent), 22.dp)
+                } else PlayPauseIcon(pb?.playing == true, fg, 30.dp)
+            }
+            Tap(40.dp, "Suivant", { nextT++; Spotify.next() }) { SkipIcon(true, nextT, fg, 24.dp) }
+        }
+    }
 }

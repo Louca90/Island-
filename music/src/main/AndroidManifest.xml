@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- bass-reactive background: the song itself (Visualizer) or the room through the mic -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -41,5 +42,11 @@
                 <data android:scheme="islandmusic" android:host="auth" />
             </intent-filter>
         </activity>
+        <receiver android:name=".MusicWidget" android:exported="true" android:label="Island Music">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info" />
+        </receiver>
     </application>
 </manifest>

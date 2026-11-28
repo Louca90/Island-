@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/wbg"
+    android:backgroundTint="#FF0E0F12"
+    android:clipToOutline="true"
+    android:padding="13dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <ImageView
+                android:id="@+id/w_cover"
+                android:layout_width="50dp"
+                android:layout_height="50dp"
+                android:background="@drawable/wbg"
+                android:backgroundTint="#22FFFFFF"
+                android:clipToOutline="true"
+                android:contentDescription="Pochette"
+                android:scaleType="centerCrop" />
+            <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+            <TextView
+                android:id="@+id/w_device"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxWidth="70dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:textSize="10sp"
+                android:textColor="#99FFFFFF" />
+        </LinearLayout>
+
+        <View android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/w_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:textStyle="bold"
+            android:textSize="14sp"
+            android:textColor="#FFFFFFFF"
+            android:text="Island Music" />
+        <TextView
+            android:id="@+id/w_artist"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:textSize="12sp"
+            android:textColor="#9EFFFFFF"
+            android:text="Touche pour ouvrir" />
+        <ProgressBar
+            android:id="@+id/w_progress"
+            style="@android:style/Widget.ProgressBar.Horizontal"
+            android:layout_width="match_parent"
+            android:layout_height="3dp"
+            android:layout_marginTop="7dp"
+            android:max="1000"
+            android:progress="0"
+            android:progressDrawable="@drawable/wprogress" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <ImageView
+                android:id="@+id/w_prev"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:scaleType="center"
+                android:contentDescription="Précédent"
+                android:src="@drawable/ic_w_prev" />
+            <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+            <FrameLayout
+                android:id="@+id/w_playbg"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/wcircle"
+                android:backgroundTint="#00000000">
+                <ImageView
+                    android:id="@+id/w_play"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:scaleType="center"
+                    android:contentDescription="Lecture"
+                    android:src="@drawable/ic_w_play" />
+            </FrameLayout>
+            <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+            <ImageView
+                android:id="@+id/w_next"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:scaleType="center"
+                android:contentDescription="Suivant"
+                android:src="@drawable/ic_w_next" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

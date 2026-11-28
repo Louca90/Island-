@@ -266,6 +266,7 @@ object Spotify {
                 if (!holdingVolume() || pb.device?.volume == old?.device?.volume) playback.value = pb
                 else playback.value = pb.copy(device = pb.device?.copy(volume = old?.device?.volume))
                 problem.value = Problem.NONE
+                if (old?.track?.id != pb.track?.id || old?.playing != pb.playing || old?.device?.id != pb.device?.id) MusicWidget.updateAll(app)
                 if (old?.track?.id != pb.track?.id) { wantSeek = null; refreshQueue(); refreshLiked() }
             }
         }
@@ -320,6 +321,50 @@ object Spotify {
         wantPlaying = !pb.playing; wantPlayingUntil = System.currentTimeMillis() + 3000
         playback.value = pb.copy(playing = !pb.playing, progressMs = pb.position(), at = System.currentTimeMillis())
         scope.launch { call("PUT", if (pb.playing) "/me/player/pause" else "/me/player/play"); after() }
+    }
+
+    // ---------------------------------------------------------------- library
+
+    data class Playlist(val uri: String, val name: String, val owner: String, val image: String?, val count: Int)
+
+    val playlists = MutableStateFlow<List<Playlist>>(emptyList())
+    val likedTracks = MutableStateFlow<List<Track>>(emptyList())
+
+    suspend fun refreshLibrary() {
+        call("GET", "/me/playlists?limit=50")?.takeIf { it.code == 200 }?.let { r ->
+            val a = JSONObject(r.body).optJSONArray("items") ?: JSONArray()
+            playlists.value = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { j ->
+                val imgs = j.optJSONArray("images")
+                Playlist(
+                    j.optString("uri"), j.optString("name"), j.optJSONObject("owner")?.optString("display_name") ?: "",
+                    imgs?.optJSONObject(0)?.optString("url"),
+                    j.optJSONObject("tracks")?.optInt("total") ?: j.optJSONObject("items")?.optInt("total") ?: 0,
+                )
+            }
+        }
+        call("GET", "/me/tracks?limit=50")?.takeIf { it.code == 200 }?.let { r ->
+            val a = JSONObject(r.body).optJSONArray("items") ?: JSONArray()
+            likedTracks.value = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optJSONObject("track")?.let(::parseTrack) }
+        }
+    }
+
+    /** Plays a playlist (or album) on the device that's playing, or the first one available. */
+    fun playContext(uri: String) = scope.launch {
+        call("PUT", "/me/player/play" + deviceParam(), JSONObject().put("context_uri", uri).toString()); after(600)
+    }
+
+    /** Liked songs: played as a list, starting at [start]. */
+    fun playLiked(start: Int = 0) = scope.launch {
+        val uris = JSONArray(); likedTracks.value.forEach { uris.put(it.uri) }
+        if (uris.length() == 0) return@launch
+        call("PUT", "/me/player/play" + deviceParam(), JSONObject().put("uris", uris).put("offset", JSONObject().put("position", start)).toString())
+        after(600)
+    }
+
+    private suspend fun deviceParam(): String {
+        if (playback.value?.device != null) return ""
+        refreshDevices()
+        return devices.value.firstOrNull()?.let { "?device_id=${enc(it.id)}" } ?: ""
     }
 
     fun next() = scope.launch { call("POST", "/me/player/next"); after(450) }
