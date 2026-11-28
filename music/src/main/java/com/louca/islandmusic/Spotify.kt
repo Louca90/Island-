@@ -316,9 +316,17 @@ object Spotify {
         return r
     }
 
+    /** Explicit play or pause (the widget says which); same holding against stale polls. */
+    fun setPlaying(on: Boolean) {
+        val pb = playback.value
+        wantPlaying = on; wantPlayingUntil = System.currentTimeMillis() + 4000
+        if (pb != null) playback.value = pb.copy(playing = on, progressMs = pb.position(), at = System.currentTimeMillis())
+        scope.launch { call("PUT", if (on) "/me/player/play" else "/me/player/pause"); after(600) }
+    }
+
     fun playPause() {
         val pb = playback.value ?: return
-        wantPlaying = !pb.playing; wantPlayingUntil = System.currentTimeMillis() + 3000
+        wantPlaying = !pb.playing; wantPlayingUntil = System.currentTimeMillis() + 4000
         playback.value = pb.copy(playing = !pb.playing, progressMs = pb.position(), at = System.currentTimeMillis())
         scope.launch { call("PUT", if (pb.playing) "/me/player/pause" else "/me/player/play"); after() }
     }

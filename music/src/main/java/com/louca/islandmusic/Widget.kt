@@ -78,7 +78,8 @@ class MusicWidget : AppWidgetProvider() {
                 when (action) {
                     PREV -> Spotify.prev()
                     NEXT -> Spotify.next()
-                    else -> Spotify.playPause()
+                    // the checkbox already shows what was asked: follow it, never a stale state
+                    else -> Spotify.setPlaying(intent.getBooleanExtra(RemoteViews.EXTRA_CHECKED, Spotify.playback.value?.playing != true))
                 }
                 updateAll(ctx)       // the new play/pause icon right away
                 delay(900)
@@ -98,6 +99,7 @@ class MusicWidget : AppWidgetProvider() {
 
         private var lastCoverUrl: String? = null
         private var lastCover: Bitmap? = null
+        private val blank: Bitmap by lazy { Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888) }
 
         fun updateAll(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)
@@ -149,7 +151,7 @@ class MusicWidget : AppWidgetProvider() {
             // checked = playing: changing it morphs play ⇄ pause like in the app
             v.setCompoundButtonChecked(R.id.w_play, playing)
             v.setContentDescription(R.id.w_play, if (playing) "Pause" else "Lecture")
-            if (lastCover != null && t != null) v.setImageViewBitmap(R.id.w_cover, lastCover) else v.setImageViewBitmap(R.id.w_cover, null)
+            v.setImageViewBitmap(R.id.w_cover, if (lastCover != null && t != null) lastCover else blank)
 
             fun bc(action: String, code: Int) = PendingIntent.getBroadcast(
                 ctx, code, Intent(ctx, MusicWidget::class.java).setAction(action),
