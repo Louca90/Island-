@@ -1312,7 +1312,10 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
         while (true) { if (Pc.online.value == true) Pc.refreshClaude(); delay(1500) }
     }
     // setup only if never connected (or wrong code); a drop after that just shows "reconnecting"
-    if (!Pc.configured || (online == false && !wasOnline)) { PcSetup(online == false && Pc.configured); return }
+    if (!Pc.configured || (online == false && !wasOnline)) {
+        android.util.Log.w("IslandPc", "setup screen: configured=${Pc.configured} online=$online was=$wasOnline")
+        PcSetup(online == false && Pc.configured); return
+    }
     val deck: @Composable (Modifier) -> Unit = { m ->
         androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
             androidx.compose.foundation.lazy.grid.GridCells.Fixed(look.cols + if (landscape) 1 else 0), m,

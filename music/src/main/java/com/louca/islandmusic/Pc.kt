@@ -80,6 +80,7 @@ object Pc {
     val configured get() = address.value.isNotBlank() && code.value.isNotBlank()
 
     fun save(addr: String, c: String) {
+        android.util.Log.w("IslandPc", "save($addr) from ${Throwable().stackTrace.drop(1).take(4).joinToString(" < ") { it.methodName }}")
         val a = addr.trim().removePrefix("http://").trimEnd('/').let { if (it.isBlank() || ':' in it) it else "$it:8765" }
         address.value = a; code.value = c.trim()
         prefs?.edit()?.putString("addr", a)?.putString("code", c.trim())?.apply()
@@ -105,12 +106,14 @@ object Pc {
             val st = c.responseCode
             val txt = (if (st >= 400) c.errorStream else c.inputStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             c.disconnect()
+            android.util.Log.i("IslandPc", "$method $path -> $st")
             if (st == 401) {
                 error.value = "Code incorrect : regarde celui affiché dans la fenêtre Island PC."
                 wasOnline.value = false; online.value = false
                 null
             } else if (st >= 400) null else JSONObject(txt)
         }.onFailure { e ->
+            android.util.Log.w("IslandPc", "$method $path failed: $e")
             error.value = when (e) {
                 is java.net.SocketTimeoutException, is java.net.ConnectException, is java.net.NoRouteToHostException ->
                     "Le PC ne répond pas : vérifie qu'Island PC tourne, le pare-feu (réseaux privés) et le même réseau."
@@ -139,6 +142,7 @@ object Pc {
             }
         }
         if (fails >= 3) online.value = false
+        android.util.Log.w("IslandPc", "heartbeat miss $fails online=${online.value} was=${wasOnline.value}")
     }
 
     suspend fun hello() = heartbeat()
