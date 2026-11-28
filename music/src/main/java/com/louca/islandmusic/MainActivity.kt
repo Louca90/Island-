@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -135,6 +136,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Spotify.init(this)
+        Pc.init(this)
         enableEdgeToEdge()
         setShowWhenLocked(true)
         onIntent(intent)
@@ -382,8 +384,8 @@ private fun PlayerScreen() {
                 val openDevices = { devicesOpen = true; Spotify.scope.launch { Spotify.refreshDevices() }; Unit }
                 val extras: @Composable () -> Unit = { DeviceButton(pb?.device, openDevices); MenuButton { menu = true } }
                 when (page) {
-                    1 -> ClockPage(pb, cover, landscape)
-                    2 -> LibraryPage(landscape)
+                    1 -> ClockPage(pb, cover, accent, landscape)
+                    2 -> PcPage(pb, cover, landscape)
                     else -> if (pb == null || track == null) {
                         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) { extras() }
                         NothingPlaying(problem, openDevices)
@@ -392,6 +394,8 @@ private fun PlayerScreen() {
             }
         }
         PageDots(pager.currentPage, 3, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 2.dp))
+        val mixer by Pc.mixerOpen.collectAsState()
+        AnimatedVisibility(mixer, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { MixerSheet { Pc.mixerOpen.value = false } }
         AnimatedVisibility(widgetOpen, enter = fadeIn(tween(220)), exit = fadeOut(tween(220))) {
             WidgetScreen { widgetOpen = false }
         }
@@ -668,7 +672,12 @@ private fun VolumeBar(pb: Playback) {
     }
     Column(Modifier.graphicsLayer { alpha = if (local || canRemote) 1f else .4f }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            SpeakerIcon(Color.White.copy(alpha = .55f), 18.dp, 0)
+            val pcMix = Pc.configured && dev?.type.equals("Computer", true)
+            if (pcMix) Tap(36.dp, "Volume des apps du PC", { Pc.mixerOpen.value = true }) {
+                Box(Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
+                    SpeakerIcon(Color.White, 16.dp, 2)
+                }
+            } else SpeakerIcon(Color.White.copy(alpha = .55f), 18.dp, 0)
             Spacer(Modifier.width(12.dp))
             BoxWithConstraints(
                 Modifier.weight(1f).height(28.dp)
@@ -995,7 +1004,7 @@ private fun fmt(ms: Long): String {
 }
 
 
-// ------------------------------------------------------------------ pages: clock & calendar, library
+// ------------------------------------------------------------------ pages: clock & calendar, PC
 
 @Composable
 private fun PageDots(current: Int, n: Int, modifier: Modifier) {
@@ -1030,50 +1039,170 @@ private fun loadEvents(ctx: Context): List<Ev> {
     return out
 }
 
-/** Big time, the month at a glance, what's next in the agenda, and the song underneath. */
+/**
+ * Time & agenda. The clock area scrolls vertically between animated designs (remembered);
+ * the calendar keeps a fixed size so nothing jumps when events load.
+ */
 @Composable
-private fun ClockPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Boolean) {
+private fun ClockPage(pb: Playback?, cover: android.graphics.Bitmap?, accent: Color, landscape: Boolean) {
     val ctx = LocalContext.current
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000 - now % 1000) } }
+    LaunchedEffect(Unit) { while (true) { withFrameMillis { now = System.currentTimeMillis() } } }
     var calOk by remember { mutableStateOf(ctx.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
     val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { calOk = it }
-    val day = now / 86_400_000L
-    val events = remember(calOk, day, now / 300_000) { loadEvents(ctx) }
-    val fr = java.util.Locale.FRANCE
-    val time = java.text.SimpleDateFormat("HH:mm", fr).format(java.util.Date(now))
-    val date = java.text.SimpleDateFormat("EEEE d MMMM", fr).format(java.util.Date(now)).replaceFirstChar { it.uppercase() }
+    val events = remember(calOk, now / 300_000) { loadEvents(ctx) }
+    val prefs = remember { ctx.getSharedPreferences("clock", Context.MODE_PRIVATE) }
+    val designs = 4
+    val vp = androidx.compose.foundation.pager.rememberPagerState(initialPage = prefs.getInt("design", 0)) { designs }
+    LaunchedEffect(vp.settledPage) { prefs.edit().putInt("design", vp.settledPage).apply() }
 
-    val clock: @Composable () -> Unit = {
-        Column {
-            Text(time, color = Color.White, fontSize = if (landscape) 120.sp else 104.sp, fontWeight = FontWeight.Light, style = Num,
-                lineHeight = if (landscape) 120.sp else 104.sp)
-            Text(date, color = Color.White.copy(alpha = .7f), fontSize = 22.sp)
+    val clocks: @Composable (Modifier) -> Unit = { m ->
+        Box(m) {
+            androidx.compose.foundation.pager.VerticalPager(vp, Modifier.fillMaxSize()) { d ->
+                Box(Modifier.fillMaxSize(), contentAlignment = if (landscape) Alignment.CenterStart else Alignment.Center) {
+                    when (d) {
+                        1 -> FlipClock(now)
+                        2 -> AnalogClock(now, accent)
+                        3 -> OrbitClock(now, accent)
+                        else -> BigClock(now, landscape)
+                    }
+                }
+            }
+            // which design: a small vertical rail
+            Column(Modifier.align(Alignment.CenterEnd), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                repeat(designs) { i ->
+                    val h by animateFloatAsState(if (i == vp.currentPage) 16f else 5f, tween(260), label = "vd")
+                    Box(Modifier.size(5.dp, h.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = if (i == vp.currentPage) .8f else .3f)))
+                }
+            }
         }
     }
-    val agenda: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    val agenda: @Composable (Modifier) -> Unit = { m ->
+        Column(m, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             MonthGrid(now)
             if (!calOk) Pill("Afficher mon agenda", Color.White.copy(alpha = .12f), Color.White) { ask.launch(android.Manifest.permission.READ_CALENDAR) }
-            else if (events.isEmpty()) Text("Rien de prévu cette semaine", color = Color.White.copy(alpha = .5f), fontSize = 15.sp)
-            else events.forEach { e ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(4.dp, 30.dp).clip(RoundedCornerShape(2.dp)).background(if (e.color != 0) Color(e.color) else Green))
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(e.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(evWhen(e, now), color = Color.White.copy(alpha = .55f), fontSize = 13.sp)
+            else if (events.isEmpty()) Text("Rien de prévu cette semaine", color = Color.White.copy(alpha = .5f), fontSize = 14.sp)
+            else Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                events.forEach { e ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(4.dp, 30.dp).clip(RoundedCornerShape(2.dp)).background(if (e.color != 0) Color(e.color) else Green))
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(e.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(evWhen(e, now), color = Color.White.copy(alpha = .55f), fontSize = 13.sp, maxLines = 1)
+                        }
                     }
                 }
             }
         }
     }
-    if (landscape) Row(Modifier.fillMaxSize().padding(bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { clock(); Spacer(Modifier.height(24.dp)); MiniPlayer(pb, cover) }
-        Spacer(Modifier.width(36.dp))
-        Box(Modifier.weight(.8f)) { agenda() }
-    } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 40.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
-        clock(); agenda(); MiniPlayer(pb, cover)
+    if (landscape) Row(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp)) {
+        Column(Modifier.weight(1.1f).fillMaxHeight()) {
+            clocks(Modifier.weight(1f).fillMaxWidth())
+            MiniPlayer(pb, cover)
+        }
+        Spacer(Modifier.width(32.dp))
+        agenda(Modifier.weight(.8f).fillMaxHeight())
+    } else Column(Modifier.fillMaxSize().padding(top = 24.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        clocks(Modifier.fillMaxWidth().height(260.dp))
+        agenda(Modifier.weight(1f).fillMaxWidth())
+        MiniPlayer(pb, cover)
+    }
+}
+
+// ---- clock designs
+
+@Composable
+private fun BigClock(now: Long, landscape: Boolean) {
+    val fr = java.util.Locale.FRANCE
+    Column {
+        Text(java.text.SimpleDateFormat("HH:mm", fr).format(java.util.Date(now)), color = Color.White,
+            fontSize = if (landscape) 118.sp else 100.sp, fontWeight = FontWeight.Light, style = Num, lineHeight = if (landscape) 118.sp else 100.sp)
+        Text(java.text.SimpleDateFormat("EEEE d MMMM", fr).format(java.util.Date(now)).replaceFirstChar { it.uppercase() },
+            color = Color.White.copy(alpha = .7f), fontSize = 21.sp)
+    }
+}
+
+/** Split-flap: every digit is a card; a new digit rolls in from the top, the old one leaves through the bottom. */
+@Composable
+private fun FlipClock(now: Long) {
+    val t = java.text.SimpleDateFormat("HHmmss", java.util.Locale.FRANCE).format(java.util.Date(now))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(0, 1, -1, 2, 3, -1, 4, 5).forEach { i ->
+            if (i < 0) Text(":", color = Color.White.copy(alpha = .5f), fontSize = 40.sp, fontWeight = FontWeight.Bold)
+            else {
+                val small = i >= 4
+                Box(
+                    Modifier.size(if (small) 40.dp else 62.dp, if (small) 58.dp else 88.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = .1f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    androidx.compose.animation.AnimatedContent(
+                        t[i], label = "flip",
+                        transitionSpec = {
+                            (androidx.compose.animation.slideInVertically(tween(420, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(300))) togetherWith
+                                (androidx.compose.animation.slideOutVertically(tween(420, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(300)))
+                        },
+                    ) { ch -> Text("$ch", color = Color.White, fontSize = if (small) 34.sp else 56.sp, fontWeight = FontWeight.SemiBold, style = Num) }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.Black.copy(alpha = .45f)))
+                }
+            }
+        }
+    }
+}
+
+/** Analog, with a second hand that sweeps smoothly and the cover's colour on it. */
+@Composable
+private fun AnalogClock(now: Long, accent: Color) {
+    val c = java.util.Calendar.getInstance().apply { timeInMillis = now }
+    val ms = c.get(java.util.Calendar.MILLISECOND)
+    val sec = c.get(java.util.Calendar.SECOND) + ms / 1000f
+    val min = c.get(java.util.Calendar.MINUTE) + sec / 60f
+    val hr = c.get(java.util.Calendar.HOUR) + min / 60f
+    val hand = lerp(accent, Color.White, .25f)
+    Canvas(Modifier.size(230.dp)) {
+        val r = size.minDimension / 2; val ctr = Offset(size.width / 2, size.height / 2)
+        drawCircle(Color.White.copy(alpha = .06f), r)
+        for (i in 0 until 60) {
+            val a = Math.toRadians(i * 6.0 - 90).toFloat()
+            val long = i % 5 == 0
+            val r1 = r * (if (long) .82f else .88f)
+            drawLine(Color.White.copy(alpha = if (long) .8f else .25f), Offset(ctr.x + r1 * kotlin.math.cos(a), ctr.y + r1 * kotlin.math.sin(a)),
+                Offset(ctr.x + r * .93f * kotlin.math.cos(a), ctr.y + r * .93f * kotlin.math.sin(a)), if (long) 5f else 2.5f, StrokeCap.Round)
+        }
+        fun h(angle: Float, len: Float, w: Float, col: Color) {
+            val a = Math.toRadians(angle - 90.0).toFloat()
+            drawLine(col, Offset(ctr.x - r * .08f * kotlin.math.cos(a), ctr.y - r * .08f * kotlin.math.sin(a)),
+                Offset(ctr.x + r * len * kotlin.math.cos(a), ctr.y + r * len * kotlin.math.sin(a)), w, StrokeCap.Round)
+        }
+        h(hr * 30f, .5f, 12f, Color.White)
+        h(min * 6f, .72f, 8f, Color.White)
+        h(sec * 6f, .8f, 3.5f, hand)
+        drawCircle(hand, 7f, ctr)
+    }
+}
+
+/** Time in the middle; a dot orbits for the seconds, the ring fills with the minute. */
+@Composable
+private fun OrbitClock(now: Long, accent: Color) {
+    val c = java.util.Calendar.getInstance().apply { timeInMillis = now }
+    val sec = c.get(java.util.Calendar.SECOND) + c.get(java.util.Calendar.MILLISECOND) / 1000f
+    val col = lerp(accent, Color.White, .3f)
+    Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val r = size.minDimension / 2 * .86f; val ctr = Offset(size.width / 2, size.height / 2)
+            drawCircle(Color.White.copy(alpha = .1f), r, ctr, style = Stroke(6f))
+            drawArc(col, -90f, 360f * sec / 60f, false, Offset(ctr.x - r, ctr.y - r), Size(r * 2, r * 2), style = Stroke(6f, cap = StrokeCap.Round))
+            val a = Math.toRadians(sec * 6.0 - 90).toFloat()
+            val p = Offset(ctr.x + r * kotlin.math.cos(a), ctr.y + r * kotlin.math.sin(a))
+            drawCircle(col.copy(alpha = .35f), 18f, p)
+            drawCircle(Color.White, 9f, p)
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE).format(java.util.Date(now)), color = Color.White,
+                fontSize = 54.sp, fontWeight = FontWeight.Medium, style = Num)
+            Text(java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.FRANCE).format(java.util.Date(now)), color = Color.White.copy(alpha = .6f), fontSize = 15.sp)
+        }
     }
 }
 
@@ -1096,18 +1225,18 @@ private fun MonthGrid(now: Long) {
     cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
     val lead = (cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7  // Monday first
     val days = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
-    Column(Modifier.widthIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(month, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+    Column(Modifier.widthIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(month, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 4.dp))
         Row { listOf("L", "M", "M", "J", "V", "S", "D").forEach { Text(it, color = Color.White.copy(alpha = .45f), fontSize = 12.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center) } }
-        val cells = lead + days
-        for (row in 0 until (cells + 6) / 7) Row {
+        // always 6 rows: the block never changes height from one month to the next
+        for (row in 0 until 6) Row {
             for (col in 0 until 7) {
                 val d = row * 7 + col - lead + 1
-                Box(Modifier.weight(1f).height(32.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.weight(1f).height(28.dp), contentAlignment = Alignment.Center) {
                     if (d in 1..days) {
-                        if (d == today) Box(Modifier.size(30.dp).clip(RoundedCornerShape(15.dp)).background(Color.White))
+                        if (d == today) Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).background(Color.White))
                         Text("$d", color = if (d == today) Color.Black else Color.White.copy(alpha = if (d < today) .4f else .85f),
-                            fontSize = 14.sp, fontWeight = if (d == today) FontWeight.Bold else FontWeight.Normal, style = Num)
+                            fontSize = 13.sp, fontWeight = if (d == today) FontWeight.Bold else FontWeight.Normal, style = Num)
                     }
                 }
             }
@@ -1135,50 +1264,173 @@ private fun MiniPlayer(pb: Playback?, cover: android.graphics.Bitmap?) {
     }
 }
 
+// ---- PC: stream deck, Claude live, per-app volume
+
 @Composable
-private fun LibraryPage(landscape: Boolean) {
-    val lists by Spotify.playlists.collectAsState()
-    val liked by Spotify.likedTracks.collectAsState()
-    LaunchedEffect(Unit) { Spotify.refreshLibrary() }
-    val cols = if (landscape) 5 else 2
-    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-        columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(cols),
-        contentPadding = PaddingValues(top = 16.dp, bottom = 30.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-            Text("Bibliothèque", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Boolean) {
+    val ctx = LocalContext.current
+    val addr by Pc.address.collectAsState()
+    val online by Pc.online.collectAsState()
+    val buttons by Pc.buttons.collectAsState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(addr) {
+        if (!Pc.configured) return@LaunchedEffect
+        Pc.hello(); Pc.refreshButtons()
+        var n = 0
+        while (true) { Pc.refreshClaude(); if (n++ % 10 == 0 && Pc.online.value != true) { Pc.hello(); Pc.refreshButtons() }; delay(1200) }
+    }
+    if (!Pc.configured || online == false) { PcSetup(online == false && Pc.configured); return }
+    val deck: @Composable (Modifier) -> Unit = { m ->
+        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+            androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (landscape) 4 else 3), m,
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
+        ) {
+            items(buttons.size) { i -> DeckKey(buttons[i]) { scope.launch { Pc.press(buttons[i]) } } }
         }
-        item {
-            LibTile("Titres likés", "${liked.size}${if (liked.size >= 50) "+" else ""} titres", null,
-                Brush.linearGradient(listOf(Color(0xFF4A2FBD), Color(0xFF8E7CF0)))) { Spotify.playLiked() }
+    }
+    if (landscape) Row(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PcHeader { Pc.mixerOpen.value = true }
+            deck(Modifier.weight(1f))
         }
-        items(lists.size) { i ->
-            val p = lists[i]
-            LibTile(p.name, p.owner.ifBlank { "Playlist" }, p.image, null) { Spotify.playContext(p.uri) }
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ClaudeFeed(Modifier.weight(1f))
+            MiniPlayer(pb, cover)
+        }
+    } else Column(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PcHeader { Pc.mixerOpen.value = true }
+        MiniPlayer(pb, cover)
+        deck(Modifier.heightIn(max = 260.dp))
+        ClaudeFeed(Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun PcHeader(openMixer: () -> Unit) {
+    val name by Pc.pcName.collectAsState()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        DeviceIcon("computer", Green, 22.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(name.ifBlank { "PC" }, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Tap(44.dp, "Volume des apps", openMixer) {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
+                SpeakerIcon(Color.White, 20.dp, 2)
+            }
         }
     }
 }
 
 @Composable
-private fun LibTile(title: String, sub: String, image: String?, brush: Brush?, onTap: () -> Unit) {
-    val img by produceState(Covers.cached(image), image) { value = Covers.load(image) }
+private fun DeckKey(b: DeckButton, onTap: () -> Unit) {
     var down by remember { mutableStateOf(false) }
-    val sc by animateFloatAsState(if (down) .95f else 1f, spring(1f, 900f), label = "lt")
-    Column(Modifier.graphicsLayer { scaleX = sc; scaleY = sc }
-        .pointerInput(title) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { onTap() }) }) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
-            .background(brush ?: Brush.linearGradient(listOf(Color.White.copy(alpha = .08f), Color.White.copy(alpha = .08f)))),
-            contentAlignment = Alignment.Center) {
-            if (brush != null) HeartIcon(true, Color.White, Color.White, 44.dp)
-            Crossfade(img, animationSpec = tween(250), label = "li") { b ->
-                if (b != null) Image(b.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            }
+    val sc by animateFloatAsState(if (down) .9f else 1f, spring(1f, 900f), label = "dk")
+    val glow by animateFloatAsState(if (down) 1f else 0f, tween(160), label = "dg")
+    val col = Color(b.color)
+    Column(
+        Modifier.aspectRatio(1f).graphicsLayer { scaleX = sc; scaleY = sc }.clip(RoundedCornerShape(20.dp))
+            .background(lerp(col.copy(alpha = .22f), col.copy(alpha = .55f), glow))
+            .pointerInput(b.id) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { onTap() }) }
+            .padding(10.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Box(Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(col), contentAlignment = Alignment.Center) {
+            Text(b.label.take(1).uppercase(), color = if (WidgetStyle.lum(b.color) > .6f) Color.Black else Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        }
+        Text(b.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
+    }
+}
+
+/** The Claude Code session running on the PC, live: what you asked, what it says, what it does. */
+@Composable
+private fun ClaudeFeed(modifier: Modifier) {
+    val items by Pc.claude.collectAsState()
+    val active by Pc.claudeActive.collectAsState()
+    val title by Pc.claudeTitle.collectAsState()
+    val state = rememberLazyListState()
+    LaunchedEffect(items.size) { if (items.isNotEmpty()) state.animateScrollToItem(items.lastIndex) }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = .07f)).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val pulse by rememberInfiniteTransition(label = "cp").animateFloat(.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "cpa")
+            Box(Modifier.size(8.dp).graphicsLayer { alpha = if (active) pulse else .4f }.clip(RoundedCornerShape(4.dp)).background(if (active) Color(0xFFD97757) else Color.White))
+            Spacer(Modifier.width(8.dp))
+            Text("Claude" + (if (title.isNotBlank()) " · $title" else ""), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
+            Text(if (active) "en cours" else "en pause", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
         }
         Spacer(Modifier.height(8.dp))
-        Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(sub, color = Color.White.copy(alpha = .5f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (items.isEmpty()) Center("Aucune session Claude Code sur ce PC")
+        else LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+            items(items.size) { i ->
+                val it = items[i]
+                when {
+                    it.kind == "tool" -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = .4f)))
+                        Spacer(Modifier.width(8.dp))
+                        Text(it.text, color = Color.White.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Num)
+                    }
+                    it.role == "user" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Text(it.text, color = Color.White, fontSize = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 280.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .14f)).padding(horizontal = 12.dp, vertical = 8.dp))
+                    }
+                    else -> Text(it.text, color = Color.White.copy(alpha = .88f), fontSize = 14.sp, lineHeight = 19.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PcSetup(failed: Boolean) {
+    val ctx = LocalContext.current
+    var addr by remember { mutableStateOf(Pc.address.value) }
+    var code by remember { mutableStateOf(Pc.code.value) }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 24.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("Contrôle du PC", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text("Boutons façon Stream Deck, volume de chaque app, et ta session Claude Code en direct.", color = Color.White.copy(alpha = .6f), fontSize = 15.sp)
+        if (failed) Text("Le PC ne répond pas : vérifie qu'island_pc.py tourne et que vous êtes sur le même Wi-Fi.", color = Color(0xFFFFB340), fontSize = 14.sp)
+        StepCard("1", "Sur le PC", "Une seule fois : installe, puis lance le petit programme.") {
+            Bullet("Télécharge island_pc.py (dossier pc du dépôt Island).")
+            Bullet("Dans un terminal : py -m pip install pycaw comtypes psutil")
+            Bullet("Puis : py island_pc.py — il affiche une adresse et un code.")
+            Pill("Ouvrir island_pc.py", Color.White, Color.Black) {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Louca90/Island-/blob/main/pc/island_pc.py")))
+            }
+        }
+        StepCard("2", "Relie le téléphone", "Même Wi-Fi que le PC (ou Tailscale de loin).") {
+            OutlinedTextField(addr, { addr = it.trim() }, singleLine = true, placeholder = { Text("192.168.1.20:8765") }, shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(code, { code = it.trim() }, singleLine = true, placeholder = { Text("Code à 6 chiffres") }, shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White), modifier = Modifier.fillMaxWidth())
+            Pill("Connecter", Green, Color.Black, enabled = addr.isNotBlank() && code.length >= 4) {
+                Pc.save(addr, code); scope.launch { Pc.hello(); Pc.refreshButtons() }
+            }
+        }
+    }
+}
+
+/** Volume of each app on the PC (Spotify, Discord, games…), plus the general volume. */
+@Composable
+private fun MixerSheet(close: () -> Unit) {
+    val master by Pc.master.collectAsState()
+    val apps by Pc.apps.collectAsState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { while (true) { Pc.refreshAudio(); delay(2000) } }
+    Sheet(close) {
+        Text("Volume du PC", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        if (master == null) Text("Le PC ne répond pas.", color = Color.White.copy(alpha = .6f), fontSize = 14.sp)
+        (listOfNotNull(master) + apps).forEach { a ->
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(a.name, color = Color.White, fontSize = 15.sp, fontWeight = if (a.id == "master") FontWeight.Bold else FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text("${a.volume} %", color = Color.White.copy(alpha = .5f), fontSize = 13.sp, style = Num)
+                    Tap(40.dp, if (a.muted) "Réactiver le son" else "Couper le son", { scope.launch { Pc.setMuted(a.id, !a.muted) } }) {
+                        SpeakerIcon(if (a.muted) Color(0xFFFF6B6B) else Color.White.copy(alpha = .8f), 18.dp, if (a.muted) 0 else 2)
+                    }
+                }
+                androidx.compose.material3.Slider(a.volume.toFloat(), { v -> scope.launch { Pc.setVolume(a.id, v.toInt()) } }, valueRange = 0f..100f)
+            }
+        }
     }
 }
 
