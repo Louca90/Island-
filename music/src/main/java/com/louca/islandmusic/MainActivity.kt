@@ -151,6 +151,8 @@ class MainActivity : ComponentActivity() {
 
     /** Opened by Island on the wireless charger: wake the screen, stay on, close when unplugged. */
     private fun onIntent(i: Intent?) {
+        // opened from the widget: remember where it sits, for its blurred background
+        if (i?.getBooleanExtra("fromWidget", false) == true) i.sourceBounds?.let { BlurBackground.saveBounds(this, it) }
         if (i?.getBooleanExtra("standby", false) != true) return
         setTurnScreenOn(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1218,7 +1220,7 @@ private fun WidgetScreen(close: () -> Unit) {
             Swatches(WBgs, st.bg) { set(st.copy(bg = it)) }
         }
         Section("Opacité du fond · ${st.opacity} %") {
-            androidx.compose.material3.Slider(st.opacity.toFloat(), { set(st.copy(opacity = it.toInt())) }, valueRange = 20f..100f)
+            androidx.compose.material3.Slider(st.opacity.toFloat(), { set(st.copy(opacity = it.toInt())) }, valueRange = 0f..100f)
         }
         Section("Arrondi · ${st.radius}") {
             androidx.compose.material3.Slider(st.radius.toFloat(), { set(st.copy(radius = it.toInt())) }, valueRange = 10f..40f)
@@ -1233,8 +1235,34 @@ private fun WidgetScreen(close: () -> Unit) {
         AnimatedVisibility(st.pill) {
             Section("Couleur de la pastille") { Swatches(WAccents, st.accent) { set(st.copy(accent = it)) } }
         }
-        Text("Fond flou de One UI : Samsung le réserve à ses propres widgets, une app ne peut pas l'utiliser. L'opacité donne un effet proche sur un fond d'écran sombre.",
-            color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+        val exactOk = remember(st) { ctx.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms() }
+        if (!exactOk) Pill("Barre d'avancement fluide : autoriser", Color.White.copy(alpha = .12f), Color.White, modifier = Modifier.fillMaxWidth()) {
+            runCatching { ctx.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}"))) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Flou du fond d'écran", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("Comme One UI : la couleur et l'opacité du fond deviennent la teinte du verre", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+            }
+            androidx.compose.material3.Switch(st.blur, {
+                set(st.copy(blur = it))
+                if (it && !BlurBackground.hasAccess()) runCatching {
+                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+                }
+            })
+        }
+        AnimatedVisibility(st.blur) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Section("Intensité du flou · ${st.blurRadius}") {
+                    androidx.compose.material3.Slider(st.blurRadius.toFloat(), { set(st.copy(blurRadius = it.toInt())) }, valueRange = 10f..100f)
+                }
+                val access = remember(st) { BlurBackground.hasAccess() }
+                val placed = remember(st) { BlurBackground.bounds(ctx) != null }
+                if (!access) Text("Autorise « Accès à tous les fichiers » : Android ne laisse lire le fond d'écran qu'avec ça.", color = Color(0xFFFFB340), fontSize = 13.sp)
+                else if (!placed) Text("Touche une fois le widget sur l'écran d'accueil : l'app saura où il est et découpera le bon morceau de ton fond.", color = Color(0xFFFFB340), fontSize = 13.sp)
+                else Text("Si tu déplaces le widget ou changes de fond, touche-le une fois pour le recaler.", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+            }
+        }
         Pill("Ajouter à l'écran d'accueil", Green, Color.Black, modifier = Modifier.fillMaxWidth()) {
             val mgr = android.appwidget.AppWidgetManager.getInstance(ctx)
             if (mgr.isRequestPinAppWidgetSupported) mgr.requestPinAppWidget(android.content.ComponentName(ctx, MusicWidget::class.java), null, null)

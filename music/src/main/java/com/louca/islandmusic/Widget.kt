@@ -21,6 +21,8 @@ data class WidgetStyle(
     val opacity: Int = 100,   // %
     val radius: Int = 28,     // dp
     val pill: Boolean = false, // play button on a coloured disc (else just the icon, like the app)
+    val blur: Boolean = false, // blurred wallpaper behind, tinted with bg at opacity (One UI look)
+    val blurRadius: Int = 60,  // 10..100
 ) {
     /** Text and icons: white on dark backgrounds, near-black on light ones. */
     val fg: Int get() = if (lum(bg) > .6f) 0xFF16151A.toInt() else 0xFFFFFFFF.toInt()
@@ -43,13 +45,14 @@ object WidgetPrefs {
         style.value = WidgetStyle(
             p.getInt("bg", 0xFF0E0F12.toInt()), p.getInt("accent", 0xFF1ED760.toInt()),
             p.getInt("opacity", 100), p.getInt("radius", 28), p.getBoolean("pill", false),
+            p.getBoolean("blur", false), p.getInt("blurRadius", 60),
         )
     }
 
     fun save(ctx: Context, s: WidgetStyle) {
         style.value = s
         ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).edit()
-            .putInt("bg", s.bg).putInt("accent", s.accent).putInt("opacity", s.opacity).putInt("radius", s.radius).putBoolean("pill", s.pill).apply()
+            .putInt("bg", s.bg).putInt("accent", s.accent).putInt("opacity", s.opacity).putInt("radius", s.radius).putBoolean("pill", s.pill).putBoolean("blur", s.blur).putInt("blurRadius", s.blurRadius).apply()
         MusicWidget.updateAll(ctx)
     }
 }
@@ -70,6 +73,28 @@ class MusicWidget : AppWidgetProvider() {
 
     override fun onReceive(ctx: Context, intent: Intent) {
         val action = intent.action
+        if (action == TICK) {
+            Spotify.init(ctx)
+            val pending = goAsync()
+            Spotify.scope.launch {
+                if (Spotify.playback.value == null || ticks++ % 10 == 0) runCatching { Spotify.refresh() }
+                updateAll(ctx)
+                pending.finish()
+            }
+            return
+        }
+        if (action == SEEK) {
+            Spotify.init(ctx)
+            val pending = goAsync()
+            Spotify.scope.launch {
+                if (Spotify.playback.value == null) runCatching { Spotify.refresh() }
+                val d = Spotify.playback.value?.track?.durationMs ?: 0
+                if (d > 0) Spotify.seek((d * intent.getFloatExtra("frac", 0f)).toLong())
+                updateAll(ctx)
+                pending.finish()
+            }
+            return
+        }
         if (action == PREV || action == PLAY || action == NEXT) {
             Spotify.init(ctx)
             val pending = goAsync()
@@ -96,6 +121,27 @@ class MusicWidget : AppWidgetProvider() {
         const val PREV = "com.louca.islandmusic.W_PREV"
         const val PLAY = "com.louca.islandmusic.W_PLAY"
         const val NEXT = "com.louca.islandmusic.W_NEXT"
+        const val SEEK = "com.louca.islandmusic.W_SEEK"
+        const val TICK = "com.louca.islandmusic.W_TICK"
+        private val SEEK_IDS = intArrayOf(R.id.w_seek0, R.id.w_seek1, R.id.w_seek2, R.id.w_seek3, R.id.w_seek4,
+            R.id.w_seek5, R.id.w_seek6, R.id.w_seek7, R.id.w_seek8, R.id.w_seek9)
+        private var ticks = 0
+
+        /**
+         * Moves the bar along while a song plays: a widget can't animate by itself, so the app
+         * re-draws it every few seconds (non-wake alarm: nothing runs while the screen is off,
+         * it catches up as soon as the screen turns on). Spotify is re-read every 30 s.
+         */
+
+        private fun schedule(ctx: Context, playing: Boolean, hasWidgets: Boolean) {
+            val am = ctx.getSystemService(android.app.AlarmManager::class.java)
+            val pi = PendingIntent.getBroadcast(ctx, 30, Intent(ctx, MusicWidget::class.java).setAction(TICK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            if (!playing || !hasWidgets) { am.cancel(pi); return }
+            val at = android.os.SystemClock.elapsedRealtime() + 3000
+            if (am.canScheduleExactAlarms()) am.setExact(android.app.AlarmManager.ELAPSED_REALTIME, at, pi)
+            else am.set(android.app.AlarmManager.ELAPSED_REALTIME, at, pi)
+        }
 
         private var lastCoverUrl: String? = null
         private var lastCover: Bitmap? = null
@@ -104,6 +150,7 @@ class MusicWidget : AppWidgetProvider() {
         fun updateAll(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)
             val ids = mgr.getAppWidgetIds(ComponentName(ctx, MusicWidget::class.java))
+            schedule(ctx, Spotify.playback.value?.playing == true, ids.isNotEmpty())
             if (ids.isEmpty()) return
             if (WidgetPrefs.style.value == WidgetStyle()) WidgetPrefs.load(ctx)
             val pb = Spotify.playback.value
@@ -126,7 +173,10 @@ class MusicWidget : AppWidgetProvider() {
             val fg = s.fg
             val dim = (fg and 0x00FFFFFF) or (0x9E shl 24)
 
-            v.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(s.bgWithAlpha))
+            val blurBmp = if (s.blur) BlurBackground.get(ctx, s) else null
+            v.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(if (blurBmp != null) 0 else s.bgWithAlpha))
+            if (blurBmp != null) { v.setViewVisibility(R.id.w_blur, android.view.View.VISIBLE); v.setImageViewBitmap(R.id.w_blur, blurBmp) }
+            else v.setViewVisibility(R.id.w_blur, android.view.View.GONE)
             v.setViewOutlinePreferredRadius(R.id.w_root, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
             v.setViewOutlinePreferredRadius(R.id.w_cover, (s.radius * .45f).coerceAtLeast(8f), TypedValue.COMPLEX_UNIT_DIP)
             v.setColorStateList(R.id.w_cover, "setBackgroundTintList", ColorStateList.valueOf((fg and 0x00FFFFFF) or (0x22 shl 24)))
@@ -161,13 +211,90 @@ class MusicWidget : AppWidgetProvider() {
             v.setOnCheckedChangeResponse(R.id.w_prev, RemoteViews.RemoteResponse.fromPendingIntent(bc(PREV, 1)))
             v.setOnCheckedChangeResponse(R.id.w_play, RemoteViews.RemoteResponse.fromPendingIntent(bc(PLAY, 2)))
             v.setOnCheckedChangeResponse(R.id.w_next, RemoteViews.RemoteResponse.fromPendingIntent(bc(NEXT, 3)))
-            val open = PendingIntent.getActivity(ctx, 4, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            SEEK_IDS.forEachIndexed { i, id ->
+                v.setOnClickPendingIntent(id, PendingIntent.getBroadcast(ctx, 10 + i,
+                    Intent(ctx, MusicWidget::class.java).setAction(SEEK).putExtra("frac", (i + .5f) / 10f),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            }
+            val open = PendingIntent.getActivity(ctx, 4, Intent(ctx, MainActivity::class.java).putExtra("fromWidget", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             v.setOnClickPendingIntent(R.id.w_root, open)
-            v.setOnClickPendingIntent(R.id.w_cover, open)
             mgr.updateAppWidget(ids, v)
         }
     }
 }
 
 
+
+
+/**
+ * Fake One UI blur: a launcher never lets an app blur what's behind its widget, so the app cuts the
+ * piece of wallpaper the widget sits on, blurs it and tints it. Its position comes from a tap on the
+ * widget (Android gives the tapped widget's rectangle on screen).
+ */
+object BlurBackground {
+    private var key = ""
+    private var cached: Bitmap? = null
+
+    fun hasAccess() = android.os.Environment.isExternalStorageManager()
+
+    fun saveBounds(ctx: Context, r: android.graphics.Rect) {
+        ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).edit().putString("bounds", r.flattenToString()).apply()
+        key = ""
+        MusicWidget.updateAll(ctx)
+    }
+
+    fun bounds(ctx: Context): android.graphics.Rect? =
+        ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).getString("bounds", null)?.let { android.graphics.Rect.unflattenFromString(it) }
+
+    fun get(ctx: Context, s: WidgetStyle): Bitmap? {
+        if (!hasAccess()) return null
+        val b = bounds(ctx) ?: return null
+        val wm = android.app.WallpaperManager.getInstance(ctx)
+        val wid = runCatching { wm.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrDefault(0)
+        val k = "$b|$wid|${s.blurRadius}|${s.bg}|${s.opacity}"
+        if (k == key && cached != null) return cached
+        val wall = runCatching { (wm.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap }.getOrNull() ?: return null
+        val screen = ctx.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+        // the wallpaper is shown scaled to cover the screen, centred
+        val sc = maxOf(screen.width().toFloat() / wall.width, screen.height().toFloat() / wall.height)
+        val ox = (wall.width * sc - screen.width()) / 2f
+        val oy = (wall.height * sc - screen.height()) / 2f
+        val src = android.graphics.Rect(
+            ((b.left + ox) / sc).toInt(), ((b.top + oy) / sc).toInt(), ((b.right + ox) / sc).toInt(), ((b.bottom + oy) / sc).toInt(),
+        ).apply { intersect(0, 0, wall.width, wall.height) }
+        if (src.width() < 4 || src.height() < 4) return null
+        // blur: shrink a lot, box-blur a few times (≈ gaussian), let the ImageView scale it back up smoothly
+        val down = (2 + s.blurRadius / 6).coerceIn(3, 20)
+        val w = (b.width() / down).coerceAtLeast(8); val h = (b.height() / down).coerceAtLeast(8)
+        val small = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(small).drawBitmap(wall, src, android.graphics.Rect(0, 0, w, h), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+        repeat(3) { boxBlur(small, (s.blurRadius / 25).coerceIn(1, 4)) }
+        // tint, like One UI's coloured frosted glass
+        android.graphics.Canvas(small).drawColor(s.bgWithAlpha)
+        val out = Bitmap.createScaledBitmap(small, (w * 4).coerceAtMost(600), (h * 4).coerceAtMost(600), true)
+        cached = out; key = k
+        return out
+    }
+
+    private fun boxBlur(bmp: Bitmap, r: Int) {
+        val w = bmp.width; val h = bmp.height
+        val px = IntArray(w * h); bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val tmp = IntArray(w * h)
+        fun pass(src: IntArray, dst: IntArray, horizontal: Boolean) {
+            val n = if (horizontal) w else h; val m = if (horizontal) h else w
+            for (j in 0 until m) for (i in 0 until n) {
+                var a = 0; var rr = 0; var g = 0; var bb = 0; var c = 0
+                for (k in -r..r) {
+                    val ii = (i + k).coerceIn(0, n - 1)
+                    val p = if (horizontal) src[j * w + ii] else src[ii * w + j]
+                    a += p ushr 24; rr += p shr 16 and 255; g += p shr 8 and 255; bb += p and 255; c++
+                }
+                val idx = if (horizontal) j * w + i else i * w + j
+                dst[idx] = (a / c shl 24) or (rr / c shl 16) or (g / c shl 8) or (bb / c)
+            }
+        }
+        pass(px, tmp, true); pass(tmp, px, false)
+        bmp.setPixels(px, 0, w, 0, 0, w, h)
+    }
+}

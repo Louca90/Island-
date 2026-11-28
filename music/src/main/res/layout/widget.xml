@@ -5,12 +5,20 @@
     android:layout_height="match_parent"
     android:background="@drawable/wbg"
     android:backgroundTint="#FF0E0F12"
-    android:clipToOutline="true"
-    android:padding="13dp">
+    android:clipToOutline="true">
+
+    <!-- "One UI" blur: the piece of wallpaper under the widget, blurred and tinted by the app -->
+    <ImageView
+        android:id="@+id/w_blur"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:visibility="gone" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:padding="13dp"
         android:orientation="vertical">
 
         <!-- the cover takes all the height left: no empty middle whatever the widget's size -->
@@ -62,20 +70,41 @@
             android:textSize="12sp"
             android:textColor="#9EFFFFFF"
             android:text="Touche pour ouvrir" />
-        <ProgressBar
-            android:id="@+id/w_progress"
-            style="@android:style/Widget.ProgressBar.Horizontal"
+        <!-- thicker, rounded bar; tap anywhere on it to jump there (10 tap zones on top) -->
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="3dp"
-            android:layout_marginTop="7dp"
-            android:max="1000"
-            android:progress="0"
-            android:progressDrawable="@drawable/wprogress" />
+            android:layout_height="22dp"
+            android:layout_marginTop="2dp">
+            <ProgressBar
+                android:id="@+id/w_progress"
+                style="@android:style/Widget.ProgressBar.Horizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:layout_gravity="center_vertical"
+                android:max="1000"
+                android:progress="0"
+                android:progressDrawable="@drawable/wprogress" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="horizontal">
+                <FrameLayout android:id="@+id/w_seek0" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+                <FrameLayout android:id="@+id/w_seek1" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+                <FrameLayout android:id="@+id/w_seek2" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+                <FrameLayout android:id="@+id/w_seek3" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+                <FrameLayout android:id="@+id/w_seek4" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+                <FrameLayout android:id="@+id/w_seek5" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+                <FrameLayout android:id="@+id/w_seek6" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+                <FrameLayout android:id="@+id/w_seek7" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+                <FrameLayout android:id="@+id/w_seek8" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+                <FrameLayout android:id="@+id/w_seek9" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+            </LinearLayout>
+        </FrameLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="0dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
             <!-- CheckBoxes: their state change plays the animated icons right on the home screen -->
