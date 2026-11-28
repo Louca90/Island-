@@ -1,0 +1,13 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:drawable="@drawable/v_skip_base_next">
+    <target android:name="a"><aapt:attr name="android:animation"><set>
+        <objectAnimator android:propertyName="scaleX" android:valueFrom="0" android:valueTo="1" android:duration="420" android:interpolator="@android:interpolator/fast_out_slow_in" />
+        <objectAnimator android:propertyName="scaleY" android:valueFrom="0" android:valueTo="1" android:duration="420" android:interpolator="@android:interpolator/fast_out_slow_in" />
+    </set></aapt:attr></target>
+    <target android:name="b"><aapt:attr name="android:animation">
+        <objectAnimator android:propertyName="translateX" android:valueFrom="0" android:valueTo="9.6" android:duration="420" android:interpolator="@android:interpolator/fast_out_slow_in" />
+    </aapt:attr></target>
+    <target android:name="c"><aapt:attr name="android:animation"><set>
+        <objectAnimator android:propertyName="scaleX" android:valueFrom="1" android:valueTo="0" android:duration="420" android:interpolator="@android:interpolator/fast_out_slow_in" />
+        <objectAnimator android:propertyName="scaleY" android:valueFrom="1" android:valueTo="0" android:duration="420" android:interpolator="@android:interpolator/fast_out_slow_in" />
+    </set></aapt:attr></target>
+</animated-vector>

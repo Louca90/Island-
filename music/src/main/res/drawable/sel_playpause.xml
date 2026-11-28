@@ -1,0 +1,6 @@
+<animated-selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/st_playing" android:state_checked="true" android:drawable="@drawable/v_pause" />
+    <item android:id="@+id/st_paused" android:drawable="@drawable/v_play" />
+    <transition android:fromId="@id/st_paused" android:toId="@id/st_playing" android:drawable="@drawable/avd_play_to_pause" />
+    <transition android:fromId="@id/st_playing" android:toId="@id/st_paused" android:drawable="@drawable/avd_pause_to_play" />
+</animated-selector>

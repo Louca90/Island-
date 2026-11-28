@@ -131,8 +131,9 @@ class MusicWidget : AppWidgetProvider() {
             v.setColorStateList(R.id.w_playbg, "setBackgroundTintList", ColorStateList.valueOf(if (s.pill) s.accent else 0))
             val playCol = if (s.pill) s.onAccent else fg
             // the app's own icons (rounded triangles and bars), drawn with the same geometry
-            v.setImageViewBitmap(R.id.w_prev, WidgetIcons.skip(ctx, false, fg))
-            v.setImageViewBitmap(R.id.w_next, WidgetIcons.skip(ctx, true, fg))
+            v.setColorStateList(R.id.w_prev, "setButtonTintList", ColorStateList.valueOf(fg))
+            v.setColorStateList(R.id.w_next, "setButtonTintList", ColorStateList.valueOf(fg))
+            v.setColorStateList(R.id.w_play, "setButtonTintList", ColorStateList.valueOf(playCol))
             v.setColorStateList(R.id.w_progress, "setProgressTintList", ColorStateList.valueOf(fg))
             v.setColorStateList(R.id.w_progress, "setProgressBackgroundTintList", ColorStateList.valueOf((fg and 0x00FFFFFF) or (0x33 shl 24)))
             v.setTextColor(R.id.w_title, fg)
@@ -145,7 +146,8 @@ class MusicWidget : AppWidgetProvider() {
             v.setTextViewText(R.id.w_device, pb?.device?.name ?: "")
             v.setProgressBar(R.id.w_progress, 1000, if (t != null && t.durationMs > 0) (pb.position() * 1000 / t.durationMs).toInt() else 0, false)
             val playing = pb?.playing == true
-            v.setImageViewBitmap(R.id.w_play, WidgetIcons.playPause(ctx, playing, playCol, big = !s.pill))
+            // checked = playing: changing it morphs play ⇄ pause like in the app
+            v.setCompoundButtonChecked(R.id.w_play, playing)
             v.setContentDescription(R.id.w_play, if (playing) "Pause" else "Lecture")
             if (lastCover != null && t != null) v.setImageViewBitmap(R.id.w_cover, lastCover) else v.setImageViewBitmap(R.id.w_cover, null)
 
@@ -153,9 +155,10 @@ class MusicWidget : AppWidgetProvider() {
                 ctx, code, Intent(ctx, MusicWidget::class.java).setAction(action),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            v.setOnClickPendingIntent(R.id.w_prev, bc(PREV, 1))
-            v.setOnClickPendingIntent(R.id.w_playbg, bc(PLAY, 2))
-            v.setOnClickPendingIntent(R.id.w_next, bc(NEXT, 3))
+            // a tap flips the checkbox on the home screen at once (animation), then tells the app
+            v.setOnCheckedChangeResponse(R.id.w_prev, RemoteViews.RemoteResponse.fromPendingIntent(bc(PREV, 1)))
+            v.setOnCheckedChangeResponse(R.id.w_play, RemoteViews.RemoteResponse.fromPendingIntent(bc(PLAY, 2)))
+            v.setOnCheckedChangeResponse(R.id.w_next, RemoteViews.RemoteResponse.fromPendingIntent(bc(NEXT, 3)))
             val open = PendingIntent.getActivity(ctx, 4, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             v.setOnClickPendingIntent(R.id.w_root, open)
@@ -166,45 +169,3 @@ class MusicWidget : AppWidgetProvider() {
 }
 
 
-/** Bitmaps of the app's play/pause and skip icons (same shapes and rounded corners as in the player). */
-object WidgetIcons {
-    private fun px(ctx: Context, dp: Float) = (dp * ctx.resources.displayMetrics.density).toInt()
-
-    private fun roundPoly(c: android.graphics.Canvas, pts: List<Pair<Float, Float>>, color: Int, corner: Float) {
-        val path = android.graphics.Path().apply {
-            moveTo(pts[0].first, pts[0].second); pts.drop(1).forEach { lineTo(it.first, it.second) }; close()
-        }
-        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color; style = android.graphics.Paint.Style.FILL_AND_STROKE
-            strokeJoin = android.graphics.Paint.Join.ROUND; strokeWidth = corner * 2
-        }
-        c.drawPath(path, p)
-    }
-
-    fun playPause(ctx: Context, playing: Boolean, color: Int, big: Boolean): Bitmap {
-        val s = px(ctx, if (big) 30f else 22f)
-        val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-        val c = android.graphics.Canvas(b)
-        val w = s.toFloat()
-        val corner = w * .075f
-        // inset so the rounded stroke isn't cut at the edges
-        fun o(x: Float, y: Float) = (corner + x * (w - 2 * corner)) to (corner + y * (w - 2 * corner))
-        if (playing) {
-            roundPoly(c, listOf(o(.22f, .17f), o(.415f, .17f), o(.415f, .83f), o(.22f, .83f)), color, corner)
-            roundPoly(c, listOf(o(.585f, .17f), o(.78f, .17f), o(.78f, .83f), o(.585f, .83f)), color, corner)
-        } else roundPoly(c, listOf(o(.27f, .15f), o(.87f, .5f), o(.27f, .85f)), color, corner)
-        return b
-    }
-
-    fun skip(ctx: Context, forward: Boolean, color: Int): Bitmap {
-        val s = px(ctx, 24f)
-        val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-        val c = android.graphics.Canvas(b)
-        val w = s.toFloat()
-        if (!forward) c.scale(-1f, 1f, w / 2, w / 2)
-        fun tri(x0: Float) = listOf((x0 * w) to (.24f * w), ((x0 + .40f) * w) to (.5f * w), (x0 * w) to (.76f * w))
-        roundPoly(c, tri(.10f), color, w * .06f)
-        roundPoly(c, tri(.50f), color, w * .06f)
-        return b
-    }
-}

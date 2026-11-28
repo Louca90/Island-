@@ -1,0 +1,6 @@
+<animated-selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/sk_prev_on" android:state_checked="true" android:drawable="@drawable/v_skip_prev" />
+    <item android:id="@+id/sk_prev_off" android:drawable="@drawable/v_skip_prev" />
+    <transition android:fromId="@id/sk_prev_off" android:toId="@id/sk_prev_on" android:drawable="@drawable/avd_skip_prev" />
+    <transition android:fromId="@id/sk_prev_on" android:toId="@id/sk_prev_off" android:drawable="@drawable/avd_skip_prev" />
+</animated-selector>
