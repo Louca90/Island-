@@ -13,6 +13,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.AnimatedVisibility
@@ -397,6 +399,7 @@ private fun PlayerScreen() {
         PageDots(pager.currentPage, 3, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 2.dp))
         val mixer by Pc.mixerOpen.collectAsState()
         AnimatedVisibility(mixer, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { MixerSheet { Pc.mixerOpen.value = false } }
+        PcSheets()
         AnimatedVisibility(widgetOpen, enter = fadeIn(tween(220)), exit = fadeOut(tween(220))) {
             WidgetScreen { widgetOpen = false }
         }
@@ -1267,38 +1270,69 @@ private fun MiniPlayer(pb: Playback?, cover: android.graphics.Bitmap?) {
 
 // ---- PC: stream deck, Claude live, per-app volume
 
+/** Which PC sheet is open (shown above everything, like the mixer). */
+private object PcUi {
+    val edit = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)   // index, or -1 for a new key
+    val settings = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val guide = kotlinx.coroutines.flow.MutableStateFlow(false)
+}
+
+@Composable
+private fun PcSheets() {
+    val edit by PcUi.edit.collectAsState()
+    val settings by PcUi.settings.collectAsState()
+    val guide by PcUi.guide.collectAsState()
+    AnimatedVisibility(edit != null, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
+        var last by remember { mutableStateOf(-1) }
+        edit?.let { last = it }
+        ButtonEditor(last) { PcUi.edit.value = null }
+    }
+    AnimatedVisibility(settings, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { PcSettings { PcUi.settings.value = false } }
+    AnimatedVisibility(guide, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { ClaudeGuide { PcUi.guide.value = false } }
+}
+
 @Composable
 private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Boolean) {
-    val ctx = LocalContext.current
     val addr by Pc.address.collectAsState()
     val online by Pc.online.collectAsState()
+    val wasOnline by Pc.wasOnline.collectAsState()
     val buttons by Pc.buttons.collectAsState()
+    val look by Pc.look.collectAsState()
     val scope = rememberCoroutineScope()
+    var editing by remember { mutableStateOf(false) }
     LaunchedEffect(addr) {
         if (!Pc.configured) return@LaunchedEffect
-        Pc.hello(); Pc.refreshButtons()
-        var n = 0
         while (true) {
-            if (n++ % 8 == 0 && (Pc.online.value != true || Pc.buttons.value.isEmpty())) { Pc.hello(); Pc.refreshButtons() }
-            Pc.refreshClaude()
-            delay(1500)
+            Pc.heartbeat()
+            if (Pc.online.value == true && Pc.buttons.value.isEmpty()) Pc.refreshButtons()
+            delay(3000)
         }
     }
-    val wasOnline by Pc.wasOnline.collectAsState()
+    LaunchedEffect(addr, look.claudeSession) {
+        while (true) { if (Pc.online.value == true) Pc.refreshClaude(); delay(1500) }
+    }
     // setup only if never connected (or wrong code); a drop after that just shows "reconnecting"
     if (!Pc.configured || (online == false && !wasOnline)) { PcSetup(online == false && Pc.configured); return }
     val deck: @Composable (Modifier) -> Unit = { m ->
         androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-            androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (landscape) 4 else 3), m,
+            androidx.compose.foundation.lazy.grid.GridCells.Fixed(look.cols + if (landscape) 1 else 0), m,
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 4.dp),
         ) {
-            items(buttons.size) { i -> DeckKey(buttons[i]) { scope.launch { Pc.press(buttons[i]) } } }
+            items(buttons.size) { i ->
+                DeckKey(buttons[i], look.style, editing) {
+                    if (editing) PcUi.edit.value = i else scope.launch { Pc.press(i) }
+                }
+            }
+            if (editing || buttons.isEmpty()) item { AddKey { PcUi.edit.value = -1 } }
         }
+    }
+    val header: @Composable () -> Unit = {
+        PcHeader(editing, { editing = !editing }, { PcUi.settings.value = true }) { Pc.mixerOpen.value = true }
     }
     if (landscape) Row(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PcHeader { Pc.mixerOpen.value = true }
+            header()
             Reconnecting(online == false)
             deck(Modifier.weight(1f))
         }
@@ -1307,66 +1341,356 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
             MiniPlayer(pb, cover)
         }
     } else Column(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PcHeader { Pc.mixerOpen.value = true }
+        header()
         Reconnecting(online == false)
         MiniPlayer(pb, cover)
-        deck(Modifier.heightIn(max = 260.dp))
+        deck(Modifier.heightIn(max = if (editing) 420.dp else 270.dp))
         ClaudeFeed(Modifier.weight(1f))
     }
 }
 
 @Composable
 private fun Reconnecting(show: Boolean) {
+    val err by Pc.error.collectAsState()
     AnimatedVisibility(show) {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x33FFB340)).padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("Reconnexion au PC…", color = Color(0xFFFFB340), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text("Changer", color = Color.White.copy(alpha = .7f), fontSize = 13.sp, modifier = Modifier.clickable { Pc.wasOnline.value = false })
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x33FFB340)).padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Reconnexion au PC…", color = Color(0xFFFFB340), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("Changer", color = Color.White.copy(alpha = .7f), fontSize = 13.sp, modifier = Modifier.clickable { Pc.wasOnline.value = false })
+            }
+            if (err.isNotBlank()) Text(err, color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
         }
     }
 }
 
 @Composable
-private fun PcHeader(openMixer: () -> Unit) {
+private fun RoundIcon(label: String, on: Boolean = false, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Tap(44.dp, label, onClick) {
+        Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(if (on) Color.White else Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun PcHeader(editing: Boolean, toggleEdit: () -> Unit, openSettings: () -> Unit, openMixer: () -> Unit) {
     val name by Pc.pcName.collectAsState()
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         DeviceIcon("computer", Green, 22.dp)
-        Spacer(Modifier.width(10.dp))
-        Text(name.ifBlank { "PC" }, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        Tap(44.dp, "Volume des apps", openMixer) {
-            Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
-                SpeakerIcon(Color.White, 20.dp, 2)
+        Spacer(Modifier.width(4.dp))
+        Text(name.ifBlank { "PC" }, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (editing) Pill("Terminé", Color.White, Color.Black, onClick = toggleEdit)
+        else {
+            RoundIcon("Modifier les boutons", onClick = toggleEdit) { PencilIcon(Color.White, 18.dp) }
+            RoundIcon("Volume des apps", onClick = openMixer) { SpeakerIcon(Color.White, 20.dp, 2) }
+            RoundIcon("Réglages du PC", onClick = openSettings) { GearIcon(Color.White, 20.dp) }
+        }
+    }
+}
+
+@Composable
+private fun PencilIcon(c: Color, size: Dp) = Canvas(Modifier.size(size)) {
+    val w = size.toPx(); val s = w / 24f
+    val p = Path().apply {
+        moveTo(4f * s, 20f * s); lineTo(4.6f * s, 16.2f * s); lineTo(15.8f * s, 5f * s)
+        lineTo(19f * s, 8.2f * s); lineTo(7.8f * s, 19.4f * s); close()
+    }
+    drawPath(p, c, style = Stroke(2f * s, join = StrokeJoin.Round))
+    drawLine(c, Offset(13.6f * s, 7.2f * s), Offset(16.8f * s, 10.4f * s), 2f * s)
+}
+
+@Composable
+private fun GearIcon(c: Color, size: Dp) = Canvas(Modifier.size(size)) {
+    val r = size.toPx() / 2; val ctr = center
+    for (i in 0 until 8) {
+        val a = Math.toRadians(i * 45.0).toFloat()
+        drawLine(c, Offset(ctr.x + r * .55f * kotlin.math.cos(a), ctr.y + r * .55f * kotlin.math.sin(a)),
+            Offset(ctr.x + r * .92f * kotlin.math.cos(a), ctr.y + r * .92f * kotlin.math.sin(a)), r * .3f, StrokeCap.Round)
+    }
+    drawCircle(c, r * .62f, ctr)
+    drawCircle(Color(0xFF2A2B30), r * .26f, ctr)
+}
+
+@Composable
+private fun KeyBadge(b: DeckButton, style: String, big: Dp) {
+    val col = Color(b.color)
+    val onCol = if (WidgetStyle.lum(b.color) > .6f) Color.Black else Color.White
+    val tint = if (style == "solid") Color.White.copy(alpha = .22f) else col
+    Box(Modifier.size(big).clip(RoundedCornerShape(big * .3f)).background(tint), contentAlignment = Alignment.Center) {
+        if (b.icon.isNotBlank()) Text(b.icon, fontSize = (big.value * .55f).sp)
+        else Text(b.label.take(1).uppercase().ifBlank { "•" }, color = if (style == "solid") Color.White else onCol,
+            fontSize = (big.value * .5f).sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun DeckKey(b: DeckButton, style: String, editing: Boolean, onTap: () -> Unit) {
+    var down by remember { mutableStateOf(false) }
+    val sc by animateFloatAsState(if (down) .9f else 1f, spring(1f, 900f), label = "dk")
+    val glow by animateFloatAsState(if (down) 1f else 0f, tween(160), label = "dg")
+    val wob by rememberInfiniteTransition(label = "wob").animateFloat(-1.2f, 1.2f, infiniteRepeatable(tween(260), RepeatMode.Reverse), label = "w")
+    val col = Color(b.color)
+    val bg = when (style) {
+        "solid" -> lerp(col, Color.White, glow * .25f)
+        "outline" -> col.copy(alpha = glow * .35f)
+        else -> lerp(col.copy(alpha = .22f), col.copy(alpha = .55f), glow)
+    }
+    val fg = if (style == "solid" && WidgetStyle.lum(b.color) > .6f) Color.Black else Color.White
+    Box(Modifier.aspectRatio(1f).graphicsLayer { scaleX = sc; scaleY = sc; rotationZ = if (editing) wob else 0f }) {
+        Column(
+            Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(bg)
+                .then(if (style == "outline") Modifier.border(2.dp, col, RoundedCornerShape(20.dp)) else Modifier)
+                .pointerInput(b, editing) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { onTap() }) }
+                .semantics { contentDescription = b.label; role = Role.Button }
+                .padding(10.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            KeyBadge(b, style, 30.dp)
+            Text(b.label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
+        }
+        if (editing) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(RoundedCornerShape(11.dp)).background(Color.White), contentAlignment = Alignment.Center) {
+            PencilIcon(Color.Black, 13.dp)
+        }
+    }
+}
+
+@Composable
+private fun AddKey(onTap: () -> Unit) {
+    Box(
+        Modifier.aspectRatio(1f).clip(RoundedCornerShape(20.dp)).border(2.dp, Color.White.copy(alpha = .25f), RoundedCornerShape(20.dp))
+            .clickable(onClickLabel = "Ajouter un bouton") { onTap() },
+        contentAlignment = Alignment.Center,
+    ) { Text("+", color = Color.White.copy(alpha = .7f), fontSize = 34.sp, fontWeight = FontWeight.Light) }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun Chips(options: List<Pair<String, String>>, selected: String, pick: (String) -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { (k, l) ->
+            val on = k == selected
+            Text(l, color = if (on) Color.Black else Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) Color.White else Color.White.copy(alpha = .1f))
+                    .clickable { pick(k) }.padding(horizontal = 14.dp, vertical = 9.dp))
+        }
+    }
+}
+
+private val KeyColors = listOf(
+    0xFF1ED760, 0xFF34C759, 0xFF30B0C7, 0xFF0A84FF, 0xFF5865F2, 0xFFBF5AF2,
+    0xFFFF2D55, 0xFFFF453A, 0xFFFF9F0A, 0xFFFFD60A, 0xFF8E8E93, 0xFF2C2C2E,
+).map { it.toInt() }
+
+private val ActionTypes = listOf(
+    "app" to "Ouvrir une app", "url" to "Ouvrir un lien", "keys" to "Raccourci clavier", "text" to "Écrire un texte",
+    "media" to "Musique", "command" to "Commande", "screenshot" to "Capture", "mute" to "Couper le son",
+    "lock" to "Verrouiller", "sleep" to "Veille",
+)
+
+private val KeyPresets = listOf(
+    "win+shift+s" to "Capture", "win+d" to "Bureau", "alt+tab" to "Changer d'app", "win+tab" to "Vue des tâches",
+    "ctrl+shift+esc" to "Gestionnaire des tâches", "win+e" to "Explorateur", "alt+f4" to "Fermer", "ctrl+c" to "Copier",
+    "ctrl+v" to "Coller", "ctrl+z" to "Annuler", "win+l" to "Verrouiller", "win+v" to "Presse-papiers", "win+." to "Emoji",
+)
+
+/** Create or change one key: name, emoji, colour, what it does — with a "Tester" button. */
+@Composable
+private fun ButtonEditor(index: Int, close: () -> Unit) {
+    val all by Pc.buttons.collectAsState()
+    val start = all.getOrNull(index) ?: DeckButton("", KeyColors[(all.size * 5) % KeyColors.size])
+    var b by remember(index) { mutableStateOf(start) }
+    var picker by remember(index) { mutableStateOf(false) }
+    var appList by remember { mutableStateOf<List<PcApp>?>(null) }
+    var query by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val field = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+    fun commit(list: List<DeckButton>) { scope.launch { Pc.saveButtons(list) }; close() }
+    Sheet(close) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            KeyBadge(b.copy(label = b.label.ifBlank { "?" }), "tile", 44.dp)
+            Spacer(Modifier.width(14.dp))
+            Text(if (index < 0) "Nouveau bouton" else "Modifier le bouton", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(b.label, { b = b.copy(label = it.take(30)) }, singleLine = true, label = { Text("Nom") },
+                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.weight(1f))
+            OutlinedTextField(b.icon, { b = b.copy(icon = it.trim().take(4)) }, singleLine = true, label = { Text("Emoji") },
+                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.width(100.dp))
+        }
+        Section("Couleur") {
+            Swatches(KeyColors.take(6), b.color) { b = b.copy(color = it) }
+            Swatches(KeyColors.drop(6), b.color) { b = b.copy(color = it) }
+        }
+        Section("Action") {
+            Chips(ActionTypes, b.type) { t -> b = b.copy(type = t, target = if (t == b.type) b.target else if (t == "media") "playpause" else "") }
+        }
+        when (b.type) {
+            "app" -> {
+                val shown = b.target.substringAfterLast('\\').substringAfterLast('!').ifBlank { "aucune" }
+                Text("App : $shown", color = Color.White.copy(alpha = .7f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Pill(if (picker) "Masquer la liste" else "Choisir une app du PC", Color.White.copy(alpha = .12f), Color.White) {
+                    picker = !picker
+                    if (picker && appList == null) scope.launch { appList = Pc.installedApps() }
+                }
+                if (picker) {
+                    OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Rechercher") },
+                        shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+                    val list = appList
+                    if (list == null) Text("Chargement des apps du PC…", color = Color.White.copy(alpha = .5f), fontSize = 14.sp)
+                    else Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                        list.filter { query.isBlank() || it.name.contains(query, true) }.take(80).forEach { a ->
+                            Text(a.name, color = Color.White, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .clickable { b = b.copy(target = a.target, label = b.label.ifBlank { a.name.take(30) }); picker = false }
+                                .padding(horizontal = 10.dp, vertical = 11.dp))
+                        }
+                    }
+                }
+                OutlinedTextField(b.target, { b = b.copy(target = it) }, singleLine = true, label = { Text("…ou chemin / lien (spotify:, C:\\…)") },
+                    shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+            }
+            "url" -> OutlinedTextField(b.target, { b = b.copy(target = it.trim()) }, singleLine = true, label = { Text("Lien") },
+                placeholder = { Text("https://…") }, shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+            "keys" -> {
+                OutlinedTextField(b.target, { b = b.copy(target = it.lowercase().replace(" ", "")) }, singleLine = true, label = { Text("Touches, ex. ctrl+shift+s") },
+                    shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+                Text("Touches possibles : ctrl, shift, alt, win, tab, enter, esc, space, f1…f12, flèches (left, up…), lettres et chiffres.",
+                    color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
+                Chips(KeyPresets.map { it.first to it.second }, b.target) { k ->
+                    b = b.copy(target = k, label = b.label.ifBlank { KeyPresets.first { it.first == k }.second })
+                }
+            }
+            "text" -> OutlinedTextField(b.target, { b = b.copy(target = it) }, label = { Text("Texte à écrire là où est le curseur") }, minLines = 3,
+                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+            "media" -> Chips(listOf("playpause" to "Lecture / pause", "next" to "Suivant", "prev" to "Précédent", "volup" to "Volume +", "voldown" to "Volume −"), b.target) {
+                b = b.copy(target = it)
+            }
+            "command" -> OutlinedTextField(b.target, { b = b.copy(target = it) }, singleLine = true, label = { Text("Commande (comme dans Exécuter / cmd)") },
+                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+            else -> Text("Rien à régler pour cette action.", color = Color.White.copy(alpha = .5f), fontSize = 14.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("Tester", Color.White.copy(alpha = .12f), Color.White) { scope.launch { Pc.run(b) } }
+            Pill("Enregistrer", Green, Color.Black, enabled = b.label.isNotBlank(), modifier = Modifier.weight(1f)) {
+                commit(if (index < 0) all + b else all.mapIndexed { i, x -> if (i == index) b else x })
+            }
+        }
+        if (index >= 0) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("←", Color.White.copy(alpha = .08f), Color.White, enabled = index > 0) {
+                commit(all.toMutableList().apply { set(index, b); add(index - 1, removeAt(index)) })
+            }
+            Pill("→", Color.White.copy(alpha = .08f), Color.White, enabled = index < all.lastIndex) {
+                commit(all.toMutableList().apply { set(index, b); add(index + 1, removeAt(index)) })
+            }
+            Pill("Supprimer", Color(0x33FF453A), Color(0xFFFF6B6B), modifier = Modifier.weight(1f)) {
+                commit(all.filterIndexed { i, _ -> i != index })
             }
         }
     }
 }
 
+/** Deck look, Claude feed options, and the PC itself (version, update, switch PC). */
 @Composable
-private fun DeckKey(b: DeckButton, onTap: () -> Unit) {
-    var down by remember { mutableStateOf(false) }
-    val sc by animateFloatAsState(if (down) .9f else 1f, spring(1f, 900f), label = "dk")
-    val glow by animateFloatAsState(if (down) 1f else 0f, tween(160), label = "dg")
-    val col = Color(b.color)
-    Column(
-        Modifier.aspectRatio(1f).graphicsLayer { scaleX = sc; scaleY = sc }.clip(RoundedCornerShape(20.dp))
-            .background(lerp(col.copy(alpha = .22f), col.copy(alpha = .55f), glow))
-            .pointerInput(b.id) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { onTap() }) }
-            .padding(10.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Box(Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(col), contentAlignment = Alignment.Center) {
-            Text(b.label.take(1).uppercase(), color = if (WidgetStyle.lum(b.color) > .6f) Color.Black else Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+private fun PcSettings(close: () -> Unit) {
+    val look by Pc.look.collectAsState()
+    val sessions by Pc.sessions.collectAsState()
+    val name by Pc.pcName.collectAsState()
+    val addr by Pc.address.collectAsState()
+    val version by Pc.version.collectAsState()
+    val upd by Pc.updateState.collectAsState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { Pc.refreshSessions() }
+    Sheet(close) {
+        Text("Réglages du PC", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Section("Boutons : colonnes") { Chips(listOf("3" to "3", "4" to "4", "5" to "5"), "${look.cols}") { Pc.setLook(look.copy(cols = it.toInt())) } }
+        Section("Boutons : style") { Chips(listOf("tile" to "Pastel", "solid" to "Plein", "outline" to "Contour"), look.style) { Pc.setLook(look.copy(style = it)) } }
+        Section("Claude : taille du texte") {
+            Chips(listOf("12" to "Petit", "14" to "Moyen", "17" to "Grand"), "${look.claudeSize}") { Pc.setLook(look.copy(claudeSize = it.toInt())) }
         }
-        Text(b.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Afficher les actions de Claude (commandes, fichiers)", color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            androidx.compose.material3.Switch(look.claudeTools, { Pc.setLook(look.copy(claudeTools = it)) })
+        }
+        Section("Claude : session suivie") {
+            SessionRow("Automatique", "la plus récente, change toute seule", look.claudeSession.isBlank(), false) { Pc.setLook(look.copy(claudeSession = "")) }
+            sessions.forEach { s ->
+                SessionRow(s.title, "${s.project} · ${agoFr(s.mtime)}", look.claudeSession == s.id, s.active) { Pc.setLook(look.copy(claudeSession = s.id)) }
+            }
+        }
+        Pill("Comment marche le direct Claude ?", Color.White.copy(alpha = .1f), Color.White) { PcUi.guide.value = true }
+        Section("Ce PC") {
+            Text("${name.ifBlank { "PC" }} · $addr", color = Color.White, fontSize = 15.sp)
+            Text("Island PC version ${version.ifBlank { "?" }}" + (if (upd.isNotBlank()) " · $upd" else ""), color = Color.White.copy(alpha = .6f), fontSize = 13.sp)
+            Text("Il se met à jour tout seul (au démarrage puis toutes les 3 h).", color = Color.White.copy(alpha = .45f), fontSize = 12.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Pill("Mettre à jour maintenant", Color.White.copy(alpha = .12f), Color.White) { scope.launch { Pc.update() } }
+                Pill("Changer de PC", Color(0x33FF453A), Color(0xFFFF6B6B)) { Pc.forget(); close() }
+            }
+        }
+    }
+}
+
+private fun agoFr(epochSec: Long): String {
+    val d = System.currentTimeMillis() / 1000 - epochSec
+    return when {
+        d < 60 -> "à l'instant"
+        d < 3600 -> "il y a ${d / 60} min"
+        d < 86400 -> "il y a ${d / 3600} h"
+        else -> "il y a ${d / 86400} j"
+    }
+}
+
+@Composable
+private fun SessionRow(title: String, sub: String, selected: Boolean, active: Boolean, onTap: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = if (selected) .16f else .05f))
+            .clickable { onTap() }.padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(if (active) Color(0xFFD97757) else Color.White.copy(alpha = .25f)))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, color = Color.White.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (selected) Text("✓", color = Green, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** What the live Claude panel is, and how to get something in it. */
+@Composable
+private fun ClaudeGuide(close: () -> Unit) {
+    Sheet(close) {
+        Text("Claude en direct", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Tu suis depuis le téléphone ce que Claude Code fait sur ton PC, pendant que la musique tourne.", color = Color.White.copy(alpha = .7f), fontSize = 15.sp)
+        StepCard("1", "Garde Island PC lancé", "Il tourne près de l'horloge et démarre avec Windows : rien à faire.") {}
+        StepCard("2", "Utilise Claude Code sur ce PC", "Dans un terminal ou dans l'app. Chaque session est enregistrée sur le PC, et Island PC la lit.") {
+            Bullet("Les conversations sur claude.ai ou sur un autre ordi ne sont pas sur ce PC : elles n'apparaissent pas.")
+        }
+        StepCard("3", "Regarde", "Par défaut, Island suit la session la plus récente.") {
+            Bullet("À droite, dans une bulle : ce que tu as demandé.")
+            Bullet("En blanc : ce que Claude répond.")
+            Bullet("En petit gris : ce qu'il fait (commande lancée, fichier lu ou modifié). Tu peux les masquer.")
+            Bullet("Point orange qui pulse : Claude travaille en ce moment.")
+        }
+        Section("Bon à savoir") {
+            Bullet("C'est en lecture seule : on ne peut pas écrire à Claude depuis le téléphone.")
+            Bullet("Rien ne passe par internet : le téléphone lit directement ton PC sur ton réseau.")
+            Bullet("Pour suivre une autre session, ou changer la taille du texte : Réglages du PC.")
+        }
+        Pill("Ouvrir les réglages", Color.White, Color.Black) { close(); PcUi.settings.value = true }
     }
 }
 
 /** The Claude Code session running on the PC, live: what you asked, what it says, what it does. */
 @Composable
 private fun ClaudeFeed(modifier: Modifier) {
-    val items by Pc.claude.collectAsState()
+    val all by Pc.claude.collectAsState()
     val active by Pc.claudeActive.collectAsState()
     val title by Pc.claudeTitle.collectAsState()
+    val look by Pc.look.collectAsState()
+    val items = if (look.claudeTools) all else all.filter { it.kind != "tool" }
+    val fs = look.claudeSize
     val state = rememberLazyListState()
     LaunchedEffect(items.size) { if (items.isNotEmpty()) state.animateScrollToItem(items.lastIndex) }
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = .07f)).padding(14.dp)) {
@@ -1374,11 +1698,19 @@ private fun ClaudeFeed(modifier: Modifier) {
             val pulse by rememberInfiniteTransition(label = "cp").animateFloat(.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "cpa")
             Box(Modifier.size(8.dp).graphicsLayer { alpha = if (active) pulse else .4f }.clip(RoundedCornerShape(4.dp)).background(if (active) Color(0xFFD97757) else Color.White))
             Spacer(Modifier.width(8.dp))
-            Text("Claude" + (if (title.isNotBlank()) " · $title" else ""), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
+            Text("Claude" + (if (title.isNotBlank()) " · $title" else "") + (if (look.claudeSession.isNotBlank()) " · épinglée" else ""),
+                color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text(if (active) "en cours" else "en pause", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.size(28.dp).clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = .1f)).clickable(onClickLabel = "Guide") { PcUi.guide.value = true },
+                contentAlignment = Alignment.Center) { Text("?", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(8.dp))
-        if (items.isEmpty()) Center("Aucune session Claude Code sur ce PC")
+        if (items.isEmpty()) Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Aucune session Claude Code sur ce PC", color = Color.White.copy(alpha = .6f), fontSize = 14.sp)
+            Text("Comment ça marche ?", color = Green, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 6.dp).clickable { PcUi.guide.value = true })
+        }
         else LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
             items(items.size) { i ->
                 val it = items[i]
@@ -1386,13 +1718,13 @@ private fun ClaudeFeed(modifier: Modifier) {
                     it.kind == "tool" -> Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = .4f)))
                         Spacer(Modifier.width(8.dp))
-                        Text(it.text, color = Color.White.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Num)
+                        Text(it.text, color = Color.White.copy(alpha = .5f), fontSize = (fs - 2).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Num)
                     }
                     it.role == "user" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Text(it.text, color = Color.White, fontSize = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                        Text(it.text, color = Color.White, fontSize = fs.sp, maxLines = 4, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.widthIn(max = 280.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .14f)).padding(horizontal = 12.dp, vertical = 8.dp))
                     }
-                    else -> Text(it.text, color = Color.White.copy(alpha = .88f), fontSize = 14.sp, lineHeight = 19.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                    else -> Text(it.text, color = Color.White.copy(alpha = .88f), fontSize = fs.sp, lineHeight = (fs + 5).sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -1456,7 +1788,7 @@ private fun PcSetup(failed: Boolean) {
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
                 colors = field, modifier = Modifier.fillMaxWidth())
             Pill("Connecter", Green, Color.Black, enabled = addr.isNotBlank() && code.length == 6) {
-                Pc.save(addr, code); scope.launch { Pc.hello(); Pc.refreshButtons() }
+                Pc.save(addr, code); scope.launch { Pc.heartbeat(); Pc.refreshButtons() }
             }
         }
     }

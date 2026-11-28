@@ -4,85 +4,148 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class DeckButton(val id: Int, val label: String, val color: Int)
+/** One key of the deck. [type]: app, url, keys, text, media, command, lock, sleep, mute, screenshot. */
+data class DeckButton(
+    val label: String,
+    val color: Int,
+    val icon: String = "",
+    val type: String = "app",
+    val target: String = "",
+) {
+    fun json(): JSONObject = JSONObject().put("label", label).put("color", String.format("#%06X", color and 0xFFFFFF))
+        .put("icon", icon).put("action", JSONObject().put("type", type).put("target", target))
+}
+
 data class AudioApp(val id: String, val name: String, val volume: Int, val muted: Boolean)
 data class ClaudeItem(val role: String, val kind: String, val text: String)
+data class PcApp(val name: String, val target: String)
+data class ClaudeSession(val id: String, val title: String, val project: String, val mtime: Long, val active: Boolean)
 
-/** Talks to island_pc.py on the computer (same Wi-Fi, or Tailscale). */
+/** Look of the deck and of the Claude feed — kept on the phone. */
+data class PcLook(
+    val cols: Int = 3,
+    val style: String = "tile",   // tile | solid | outline
+    val claudeSize: Int = 14,
+    val claudeTools: Boolean = true,
+    val claudeSession: String = "", // "" = the most recent one
+)
+
+/** Talks to Island PC on the computer (same network, or Tailscale). */
 object Pc {
     private var prefs: android.content.SharedPreferences? = null
     val address = MutableStateFlow("")
     val code = MutableStateFlow("")
     val online = MutableStateFlow<Boolean?>(null)
+    /** Connected at least once with this address: a drop then shows "reconnecting", not the setup screen. */
+    val wasOnline = MutableStateFlow(false)
+    val error = MutableStateFlow("")
     val pcName = MutableStateFlow("")
+    val version = MutableStateFlow("")
+    val updateState = MutableStateFlow("")
     val buttons = MutableStateFlow<List<DeckButton>>(emptyList())
     val master = MutableStateFlow<AudioApp?>(null)
     val apps = MutableStateFlow<List<AudioApp>>(emptyList())
     val claude = MutableStateFlow<List<ClaudeItem>>(emptyList())
     val claudeActive = MutableStateFlow(false)
     val claudeTitle = MutableStateFlow("")
+    val sessions = MutableStateFlow<List<ClaudeSession>>(emptyList())
     val mixerOpen = MutableStateFlow(false)
+    val look = MutableStateFlow(PcLook())
 
     fun init(ctx: Context) {
         if (prefs != null) return
+        System.setProperty("http.keepAlive", "false")
         prefs = ctx.getSharedPreferences("pc", Context.MODE_PRIVATE)
-        address.value = prefs!!.getString("addr", "") ?: ""
-        code.value = prefs!!.getString("code", "") ?: ""
+        val p = prefs!!
+        address.value = p.getString("addr", "") ?: ""
+        code.value = p.getString("code", "") ?: ""
+        pcName.value = p.getString("name", "") ?: ""
+        look.value = PcLook(
+            p.getInt("cols", 3), p.getString("style", "tile") ?: "tile", p.getInt("csize", 14),
+            p.getBoolean("ctools", true), p.getString("csession", "") ?: "",
+        )
+    }
+
+    fun setLook(l: PcLook) {
+        look.value = l
+        prefs?.edit()?.putInt("cols", l.cols)?.putString("style", l.style)?.putInt("csize", l.claudeSize)
+            ?.putBoolean("ctools", l.claudeTools)?.putString("csession", l.claudeSession)?.apply()
     }
 
     val configured get() = address.value.isNotBlank() && code.value.isNotBlank()
 
     fun save(addr: String, c: String) {
-        val a = addr.trim().removePrefix("http://").trimEnd('/').let { if (':' in it) it else "$it:8765" }
+        val a = addr.trim().removePrefix("http://").trimEnd('/').let { if (it.isBlank() || ':' in it) it else "$it:8765" }
         address.value = a; code.value = c.trim()
         prefs?.edit()?.putString("addr", a)?.putString("code", c.trim())?.apply()
-        online.value = null; fails = 0; wasOnline.value = false
+        online.value = null; fails = 0; wasOnline.value = false; error.value = ""
     }
 
-    fun forget() { save("", ""); address.value = ""; code.value = "" }
+    fun forget() { save("", ""); buttons.value = emptyList(); claude.value = emptyList() }
 
-    /** Consecutive failed requests: one hiccup (a slow answer, Wi-Fi blip) must not throw you back to setup. */
     @Volatile private var fails = 0
-    /** Connected at least once since the address was saved: then a drop shows "reconnecting", not the setup screen. */
-    val wasOnline = MutableStateFlow(false)
 
-    private suspend fun req(method: String, path: String, body: JSONObject? = null): JSONObject? = withContext(Dispatchers.IO) {
+    /** Any request. Only a wrong code changes the connection state here; [heartbeat] decides online/offline. */
+    private suspend fun req(method: String, path: String, body: Any? = null, timeout: Int = 8000): JSONObject? = withContext(Dispatchers.IO) {
         if (!configured) return@withContext null
-        var unauthorized = false
-        val res = runCatching {
+        runCatching {
             val c = URL("http://${address.value}$path").openConnection() as HttpURLConnection
-            c.requestMethod = method; c.connectTimeout = 3000; c.readTimeout = 8000
+            c.requestMethod = method; c.connectTimeout = 3000; c.readTimeout = timeout
             c.setRequestProperty("X-Code", code.value)
+            c.setRequestProperty("Connection", "close")
             if (body != null) {
                 c.doOutput = true; c.setRequestProperty("Content-Type", "application/json")
                 c.outputStream.use { it.write(body.toString().toByteArray()) }
             }
-            val ok = c.responseCode
-            val txt = (if (ok >= 400) c.errorStream else c.inputStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
-            if (ok == 401) { unauthorized = true; null } else JSONObject(txt)
+            val st = c.responseCode
+            val txt = (if (st >= 400) c.errorStream else c.inputStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
+            c.disconnect()
+            if (st == 401) {
+                error.value = "Code incorrect : regarde celui affiché dans la fenêtre Island PC."
+                wasOnline.value = false; online.value = false
+                null
+            } else if (st >= 400) null else JSONObject(txt)
         }.onFailure { e ->
             error.value = when (e) {
-                is java.net.SocketTimeoutException, is java.net.ConnectException -> "Le PC ne répond pas : autorise Island PC dans le pare-feu Windows (réseaux privés) et vérifie le même réseau."
+                is java.net.SocketTimeoutException, is java.net.ConnectException, is java.net.NoRouteToHostException ->
+                    "Le PC ne répond pas : vérifie qu'Island PC tourne, le pare-feu (réseaux privés) et le même réseau."
                 else -> "Connexion impossible : ${e.javaClass.simpleName} ${e.message ?: ""}".trim()
             }
         }.getOrNull()
-        when {
-            unauthorized -> { error.value = "Code incorrect : regarde celui affiché dans la fenêtre Island PC."; wasOnline.value = false; online.value = false }
-            res != null -> { fails = 0; error.value = ""; online.value = true; wasOnline.value = true }
-            else -> if (++fails >= 4) online.value = false
-        }
-        res
     }
 
-    val error = MutableStateFlow("")
+    /**
+     * Called every ~3 s by the PC page. 3 misses in a row → offline. On the 2nd miss the phone
+     * looks for the PC on the network again, in case the box gave it a new address.
+     */
+    suspend fun heartbeat() {
+        val r = req("GET", "/hello", timeout = 5000)
+        if (r != null) {
+            fails = 0; error.value = ""; online.value = true; wasOnline.value = true
+            pcName.value = r.optString("name"); prefs?.edit()?.putString("name", pcName.value)?.apply()
+            version.value = r.optString("version"); updateState.value = r.optString("update")
+            return
+        }
+        if (online.value == false && !wasOnline.value) return
+        fails++
+        if (fails == 2 && pcName.value.isNotBlank()) {
+            discover().firstOrNull { it.name == pcName.value && it.addr != address.value }?.let { f ->
+                address.value = f.addr; prefs?.edit()?.putString("addr", f.addr)?.apply()
+            }
+        }
+        if (fails >= 3) online.value = false
+    }
+
+    suspend fun hello() = heartbeat()
 
     data class Found(val name: String, val addr: String)
 
-    /** Shouts on the Wi-Fi; every Island PC answers with its name. ~1.5 s. */
+    /** Shouts on the network; every Island PC answers with its name. ~1.6 s. */
     suspend fun discover(): List<Found> = withContext(Dispatchers.IO) {
         val out = LinkedHashMap<String, Found>()
         runCatching {
@@ -111,19 +174,38 @@ object Pc {
         out.values.toList()
     }
 
-    suspend fun hello() {
-        val r = req("GET", "/hello") ?: return
-        pcName.value = r.optString("name")
-    }
+    // ---- deck
 
     suspend fun refreshButtons() {
         val a = req("GET", "/buttons")?.optJSONArray("buttons") ?: return
         buttons.value = (0 until a.length()).map { a.getJSONObject(it) }.map {
-            DeckButton(it.getInt("id"), it.getString("label"), runCatching { android.graphics.Color.parseColor(it.optString("color")) }.getOrDefault(0xFF333333.toInt()))
+            val act = it.optJSONObject("action") ?: JSONObject()
+            DeckButton(
+                it.optString("label"),
+                runCatching { android.graphics.Color.parseColor(it.optString("color")) }.getOrDefault(0xFF333333.toInt()),
+                it.optString("icon"), act.optString("type", "app"), act.optString("target"),
+            )
         }
     }
 
-    suspend fun press(b: DeckButton) { req("POST", "/press", JSONObject().put("id", b.id)) }
+    suspend fun saveButtons(list: List<DeckButton>): Boolean {
+        buttons.value = list
+        return req("POST", "/buttons", JSONObject().put("buttons", JSONArray(list.map { it.json() }))) != null
+    }
+
+    suspend fun press(index: Int) { req("POST", "/press", JSONObject().put("id", index)) }
+
+    /** Runs an action without saving it (the "Tester" button of the editor). */
+    suspend fun run(b: DeckButton) { req("POST", "/run", JSONObject().put("action", b.json().getJSONObject("action"))) }
+
+    suspend fun installedApps(): List<PcApp> {
+        val a = req("GET", "/apps", timeout = 25000)?.optJSONArray("apps") ?: return emptyList()
+        return (0 until a.length()).map { a.getJSONObject(it) }.map { PcApp(it.optString("name"), it.optString("target")) }
+    }
+
+    suspend fun update() { req("POST", "/update", JSONObject()) }
+
+    // ---- per-app volume
 
     suspend fun refreshAudio() {
         val r = req("GET", "/audio") ?: return
@@ -146,13 +228,23 @@ object Pc {
         req("POST", "/volume", JSONObject().put("app", app).put("muted", m))
     }
 
+    // ---- Claude Code
+
     suspend fun refreshClaude() {
-        val r = req("GET", "/claude?since=0") ?: return
+        val sid = java.net.URLEncoder.encode(look.value.claudeSession, "UTF-8")
+        val r = req("GET", "/claude?session=$sid") ?: return
         claudeActive.value = r.optBoolean("active")
         claudeTitle.value = r.optString("title")
         val a = r.optJSONArray("items") ?: return
         claude.value = (0 until a.length()).map { a.getJSONObject(it) }.map {
             ClaudeItem(it.optString("role"), it.optString("kind"), it.optString("text"))
+        }
+    }
+
+    suspend fun refreshSessions() {
+        val a = req("GET", "/claude/sessions")?.optJSONArray("sessions") ?: return
+        sessions.value = (0 until a.length()).map { a.getJSONObject(it) }.map {
+            ClaudeSession(it.optString("id"), it.optString("title"), it.optString("project"), it.optLong("mtime"), it.optBoolean("active"))
         }
     }
 }

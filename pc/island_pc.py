@@ -20,9 +20,14 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
+import urllib.parse
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+VERSION = "dev"  # replaced by the build with the release number
+DOWNLOAD = "https://github.com/Louca90/Island-/releases/download/pc-latest/"
 PORT = 8765
 DISCOVERY = 8766
 FROZEN = getattr(sys, "frozen", False)
@@ -30,6 +35,21 @@ HERE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "IslandP
     else os.path.dirname(os.path.abspath(__file__))
 os.makedirs(HERE, exist_ok=True)
 CONF = os.path.join(HERE, "island_pc.json")
+LOG = os.path.join(HERE, "log.txt")
+
+
+def log(msg: str):
+    """Small log next to the config (errors, updates) — kept under ~300 KB."""
+    try:
+        if os.path.exists(LOG) and os.path.getsize(LOG) > 300_000:
+            os.replace(LOG, LOG + ".old")
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg.rstrip() + "\n")
+    except Exception:
+        pass
+
+
+LAST_SEEN = {"t": 0.0, "ip": ""}
 
 DEFAULT_BUTTONS = [
     {"label": "Spotify", "color": "#1ED760", "action": {"type": "launch", "target": "spotify:"}},
@@ -99,9 +119,28 @@ def press(combo: str):
         ctypes.windll.user32.keybd_event(k, 0, 2, 0)
 
 
+def type_text(text: str):
+    """Types any text (accents, emoji…) like a keyboard would."""
+    class KI(ctypes.Structure):
+        _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
+                    ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_ulong), ("ki", KI), ("pad", ctypes.c_ubyte * 8)]
+
+    data = text.replace("\r\n", "\n").encode("utf-16-le")
+    for i in range(0, len(data), 2):
+        code = int.from_bytes(data[i:i + 2], "little")
+        if code == 10:  # new line = Enter
+            press("enter"); continue
+        for flags in (4, 4 | 2):  # KEYEVENTF_UNICODE, then key up
+            inp = INPUT(type=1, ki=KI(0, code, flags, 0, 0))
+            ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
 def run_action(a: dict):
     t, target = a.get("type"), a.get("target", "")
-    if t == "launch":
+    if t in ("launch", "app"):
         os.startfile(target)
     elif t == "url":
         webbrowser.open(target)
@@ -115,6 +154,12 @@ def run_action(a: dict):
         subprocess.Popen("rundll32.exe powrprof.dll,SetSuspendState 0,1,0", shell=True)
     elif t == "mute":
         press("mute")
+    elif t == "media":
+        press(target or "playpause")
+    elif t == "text":
+        type_text(target)
+    elif t == "screenshot":
+        press("win+shift+s")
     else:
         raise ValueError(f"action inconnue : {t}")
 
@@ -189,12 +234,11 @@ def _tail_lines(path, max_bytes=600_000):
         return fh.read().decode("utf-8", errors="replace").splitlines()
 
 
-def claude_feed(since: int = 0):
-    """Last messages of the most recent Claude Code session (~/.claude/projects/*/*.jsonl). Cached until the file changes."""
-    files = glob.glob(os.path.join(os.path.expanduser("~"), ".claude", "projects", "*", "*.jsonl"))
-    if not files:
+def claude_feed(session: str = ""):
+    """Last messages of a Claude Code session (default: the most recent one). Cached until the file changes."""
+    f = session_file(session)
+    if not f:
         return {"active": False, "title": "", "items": [], "next": 0}
-    f = max(files, key=os.path.getmtime)
     st = os.stat(f)
     key = (f, st.st_mtime, st.st_size)
     with _feed_lock:
@@ -226,9 +270,153 @@ def claude_feed(since: int = 0):
         return val
 
 
+# ------------------------------------------------------------------ installed apps (for the phone's picker)
+
+_apps_cache = {"t": 0.0, "v": []}
+
+
+def start_apps():
+    if time.time() - _apps_cache["t"] < 300 and _apps_cache["v"]:
+        return _apps_cache["v"]
+    out = {}
+    try:  # everything in the Start menu, Store apps included
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
+                           capture_output=True, timeout=20, creationflags=0x08000000)
+        for a in json.loads(r.stdout.decode("utf-8", "replace") or "[]"):
+            n, aid = a.get("Name", ""), a.get("AppID", "")
+            if n and aid and not any(w in n.lower() for w in ("uninstall", "désinstall", "readme", "documentation")):
+                out.setdefault(n.lower(), {"name": n, "target": "shell:AppsFolder\\" + aid})
+    except Exception as e:
+        log(f"Get-StartApps: {e}")
+    if not out:
+        for d in (os.path.join(os.environ.get("ProgramData", ""), r"Microsoft\Windows\Start Menu\Programs"),
+                  os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs")):
+            for root, _, files in os.walk(d):
+                for f in files:
+                    if f.lower().endswith((".lnk", ".url")):
+                        n = f.rsplit(".", 1)[0]
+                        out.setdefault(n.lower(), {"name": n, "target": os.path.join(root, f)})
+    _apps_cache["v"] = sorted(out.values(), key=lambda a: a["name"].lower()); _apps_cache["t"] = time.time()
+    return _apps_cache["v"]
+
+
+# ------------------------------------------------------------------ Claude Code sessions
+
+PROJECTS = os.path.join(os.path.expanduser("~"), ".claude", "projects")
+
+
+def _first_prompt(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for _ in range(400):
+                line = fh.readline()
+                if not line:
+                    break
+                try:
+                    e = json.loads(line)
+                except Exception:
+                    continue
+                if e.get("type") == "user":
+                    c = (e.get("message") or {}).get("content")
+                    t = c if isinstance(c, str) else next((b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"), "")
+                    t = t.strip()
+                    if t and not t.startswith("<"):
+                        return t[:90], os.path.basename(e.get("cwd", ""))
+    except Exception:
+        pass
+    return "", ""
+
+
+_sess_cache = {}
+
+
+def claude_sessions():
+    files = glob.glob(os.path.join(PROJECTS, "*", "*.jsonl"))
+    files.sort(key=os.path.getmtime, reverse=True)
+    out = []
+    for f in files[:20]:
+        st = os.stat(f)
+        if f not in _sess_cache:
+            _sess_cache[f] = _first_prompt(f)
+        title, proj = _sess_cache[f]
+        out.append({"id": os.path.relpath(f, PROJECTS).replace("\\", "/"), "title": title or "Session",
+                    "project": proj or os.path.basename(os.path.dirname(f)), "mtime": int(st.st_mtime),
+                    "active": time.time() - st.st_mtime < 60})
+    return out
+
+
+def session_file(sid: str):
+    if sid:
+        f = os.path.realpath(os.path.join(PROJECTS, sid))
+        if f.startswith(os.path.realpath(PROJECTS)) and f.endswith(".jsonl") and os.path.exists(f):
+            return f
+    files = glob.glob(os.path.join(PROJECTS, "*", "*.jsonl"))
+    return max(files, key=os.path.getmtime) if files else None
+
+
+# ------------------------------------------------------------------ updates (from GitHub release "pc-latest")
+
+UPDATE = {"latest": "", "state": ""}
+
+
+def check_update(install=True):
+    if not FROZEN:
+        UPDATE["state"] = "version de développement"; return False
+    try:
+        latest = urllib.request.urlopen(DOWNLOAD + "version.txt", timeout=15).read().decode().strip()
+        UPDATE["latest"] = latest
+        if not latest.isdigit() or (VERSION.isdigit() and int(latest) <= int(VERSION)):
+            UPDATE["state"] = "à jour"; return False
+        if not install:
+            UPDATE["state"] = f"version {latest} disponible"; return True
+        UPDATE["state"] = f"téléchargement de la version {latest}…"
+        log(f"update {VERSION} -> {latest}")
+        new = os.path.join(HERE, "IslandPC.new.exe")
+        with urllib.request.urlopen(DOWNLOAD + "IslandPC.exe", timeout=120) as r, open(new, "wb") as f:
+            while True:
+                b = r.read(1 << 16)
+                if not b:
+                    break
+                f.write(b)
+        if os.path.getsize(new) < 5_000_000:
+            raise IOError("fichier trop petit")
+        exe = sys.executable
+        bat = os.path.join(HERE, "update.cmd")
+        with open(bat, "w", encoding="mbcs", errors="replace") as f:
+            f.write(f'''@echo off
+set n=0
+:retry
+timeout /t 1 /nobreak >nul
+move /y "{new}" "{exe}" >nul 2>&1 && goto ok
+set /a n+=1
+if %n% lss 40 goto retry
+:ok
+start "" "{exe}" --tray --updated
+del "%~f0"
+''')
+        UPDATE["state"] = "redémarrage…"
+        subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000 | 0x00000008, close_fds=True)
+        time.sleep(0.3)
+        os._exit(0)
+    except Exception as e:
+        UPDATE["state"] = f"échec de la mise à jour : {e}"
+        log(f"update failed: {e}")
+        return False
+
+
+def update_loop():
+    time.sleep(20)
+    while True:
+        check_update(install=True)
+        time.sleep(3 * 3600)
+
+
 # ------------------------------------------------------------------ HTTP API
 
 class H(BaseHTTPRequestHandler):
+    timeout = 20  # a phone that vanishes mid-request must not hold a thread forever
+
     def _send(self, code, obj):
         b = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
@@ -238,6 +426,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def _auth(self):
+        LAST_SEEN["t"] = time.time(); LAST_SEEN["ip"] = self.client_address[0]
         if self.headers.get("X-Code") != fresh()["code"]:
             self._send(401, {"error": "code"})
             return False
@@ -254,19 +443,25 @@ class H(BaseHTTPRequestHandler):
         params = dict(p.split("=", 1) for p in q.split("&") if "=" in p)
         try:
             if path == "/hello":
-                self._send(200, {"name": socket.gethostname()})
+                self._send(200, {"name": socket.gethostname(), "version": VERSION, "latest": UPDATE["latest"], "update": UPDATE["state"]})
             elif path == "/buttons":
-                self._send(200, {"buttons": [{"id": i, "label": b["label"], "color": b.get("color", "#333333")}
+                self._send(200, {"buttons": [{"id": i, "label": b.get("label", ""), "color": b.get("color", "#333333"),
+                                              "icon": b.get("icon", ""), "action": b.get("action", {})}
                                              for i, b in enumerate(fresh()["buttons"])]})
+            elif path == "/apps":
+                self._send(200, {"apps": start_apps()})
+            elif path == "/claude/sessions":
+                self._send(200, {"sessions": claude_sessions()})
             elif path == "/audio":
                 m = master()
                 self._send(200, {"master": round(m.GetMasterVolumeLevelScalar() * 100), "muted": bool(m.GetMute()),
                                  "apps": audio_apps()})
             elif path == "/claude":
-                self._send(200, claude_feed(int(params.get("since", "0"))))
+                self._send(200, claude_feed(urllib.parse.unquote(params.get("session", ""))))
             else:
                 self._send(404, {})
         except Exception as e:
+            log(f"GET {path}: {traceback.format_exc()}")
             self._send(500, {"error": str(e)})
 
     def do_POST(self):
@@ -276,6 +471,17 @@ class H(BaseHTTPRequestHandler):
             b = self._body()
             if self.path == "/press":
                 run_action(fresh()["buttons"][int(b["id"])]["action"])
+            elif self.path == "/run":
+                run_action(b.get("action") or {})
+            elif self.path == "/buttons":
+                c = load_conf()
+                c["buttons"] = [{"label": str(x.get("label", ""))[:40], "color": str(x.get("color", "#333333")),
+                                 "icon": str(x.get("icon", ""))[:8], "action": x.get("action") or {}} for x in b.get("buttons", [])]
+                with open(CONF, "w", encoding="utf-8") as f:
+                    json.dump(c, f, ensure_ascii=False, indent=2)
+                fresh()
+            elif self.path == "/update":
+                threading.Thread(target=check_update, daemon=True).start()
             elif self.path == "/volume":
                 if b.get("app") == "master":
                     m = master()
@@ -287,6 +493,7 @@ class H(BaseHTTPRequestHandler):
                     set_app_volume(b["app"], b.get("volume"), b.get("muted"))
             self._send(200, {"ok": True})
         except Exception as e:
+            log(f"POST {self.path}: {traceback.format_exc()}")
             self._send(500, {"error": str(e)})
 
     def log_message(self, *a):
@@ -391,10 +598,19 @@ def gui(start_hidden: bool):
     lbl("Adresse (si le téléphone ne le trouve pas)", 10, DIM, pady=(14, 0))
     addr = lbl("", 13)
 
+    lbl("Téléphone", 10, DIM, pady=(14, 0))
+    phone = lbl("", 11)
+    ver = lbl("", 9, DIM, pady=(10, 0))
+
     def refresh():
         code.config(text=fresh()["code"])
         addr.config(text="\n".join(f"{ip}:{PORT}" for ip in local_ips()) or "pas de réseau")
-        root.after(5000, refresh)
+        ago = time.time() - LAST_SEEN["t"]
+        phone.config(text="jamais connecté" if not LAST_SEEN["t"] else
+                     (f"connecté ({LAST_SEEN['ip']})" if ago < 10 else f"vu il y a {int(ago // 60)} min {int(ago % 60)} s"),
+                     fg=GREEN if LAST_SEEN["t"] and ago < 10 else FG)
+        ver.config(text=f"Version {VERSION}" + (f" · {UPDATE['state']}" if UPDATE["state"] else ""))
+        root.after(2000, refresh)
     refresh()
 
     auto = tk.BooleanVar(value=autostart_get())
@@ -410,6 +626,8 @@ def gui(start_hidden: bool):
 
     btn("Modifier les boutons", lambda: os.startfile(CONF))
     btn("Nouveau code", lambda: new_code())
+    btn("Mise à jour", lambda: threading.Thread(target=check_update, daemon=True).start())
+    btn("Journal", lambda: os.startfile(LOG) if os.path.exists(LOG) else None)
     btn("Masquer", lambda: root.withdraw())
 
     def new_code():
@@ -443,16 +661,44 @@ def gui(start_hidden: bool):
     os._exit(0)
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+    def handle_error(self, request, client_address):
+        log(f"handler {client_address}: {traceback.format_exc()}")
+
+
+def serve(server):
+    while True:  # never let the server die silently
+        try:
+            server.serve_forever()
+        except Exception:
+            log(f"server: {traceback.format_exc()}")
+            time.sleep(1)
+
+
+def discovery_forever():
+    while True:
+        try:
+            discovery()
+        except Exception:
+            log(f"discovery: {traceback.format_exc()}")
+            time.sleep(3)
+
+
 def main():
     try:
-        server = ThreadingHTTPServer(("0.0.0.0", PORT), H)
+        server = Server(("0.0.0.0", PORT), H)
     except OSError:
         # already running: just bring nothing up twice
         if FROZEN:
             ctypes.windll.user32.MessageBoxW(0, "Island PC tourne déjà (icône près de l'horloge).", "Island PC", 0x40)
         return
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    threading.Thread(target=discovery, daemon=True).start()
+    log(f"start v{VERSION}")
+    threading.Thread(target=serve, args=(server,), daemon=True).start()
+    threading.Thread(target=discovery_forever, daemon=True).start()
+    threading.Thread(target=update_loop, daemon=True).start()
     if FROZEN and not os.path.exists(os.path.join(HERE, ".installed")):
         # first launch: start with Windows by default
         try:

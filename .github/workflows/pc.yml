@@ -20,6 +20,12 @@ jobs:
           python-version: '3.12'
       - name: Dependencies
         run: python -m pip install pyinstaller pycaw comtypes psutil pystray pillow
+      - name: Version
+        shell: bash
+        run: |
+          sed -i 's/^VERSION = "dev"/VERSION = "${{ github.run_number }}"/' pc/island_pc.py
+          grep -n '^VERSION' pc/island_pc.py
+          echo "${{ github.run_number }}" > version.txt
       - name: Icon
         run: python pc/make_icon.py
       - name: Build
@@ -34,6 +40,9 @@ jobs:
           Write-Host "hello -> $($r.name)"
           $b = Invoke-RestMethod http://127.0.0.1:8765/buttons -Headers @{ 'X-Code' = $code }
           Write-Host "buttons -> $($b.buttons.Count)"
+          $a = Invoke-RestMethod http://127.0.0.1:8765/apps -Headers @{ 'X-Code' = $code }
+          Write-Host "apps -> $($a.apps.Count)"
+          if ($r.version -ne '${{ github.run_number }}') { throw "version $($r.version)" }
           Stop-Process $p
       - name: Publish
         env:
@@ -43,3 +52,4 @@ jobs:
           gh release view pc-latest >/dev/null 2>&1 || gh release create pc-latest --title "Island PC (Windows)" \
             --notes "Lance IslandPC.exe une fois : icône près de l'horloge, démarre avec Windows. Le téléphone le trouve tout seul sur le Wi-Fi." --target "$GITHUB_SHA"
           gh release upload pc-latest dist/IslandPC.exe --clobber
+          gh release upload pc-latest version.txt --clobber
