@@ -26,7 +26,7 @@
                 android:clipToOutline="true"
                 android:contentDescription="Pochette"
                 android:scaleType="centerCrop" />
-            <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+            <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
             <TextView
                 android:id="@+id/w_device"
                 android:layout_width="wrap_content"
@@ -38,7 +38,7 @@
                 android:textColor="#99FFFFFF" />
         </LinearLayout>
 
-        <View android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1" />
+        <FrameLayout android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1" />
 
         <TextView
             android:id="@+id/w_title"
@@ -82,7 +82,7 @@
                 android:scaleType="center"
                 android:contentDescription="Précédent"
                 android:src="@drawable/ic_w_prev" />
-            <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+            <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
             <FrameLayout
                 android:id="@+id/w_playbg"
                 android:layout_width="46dp"
@@ -97,7 +97,7 @@
                     android:contentDescription="Lecture"
                     android:src="@drawable/ic_w_play" />
             </FrameLayout>
-            <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+            <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
             <ImageView
                 android:id="@+id/w_next"
                 android:layout_width="40dp"
