@@ -1402,7 +1402,8 @@ private fun PcSetup(failed: Boolean) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 24.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Contrôle du PC", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Boutons façon Stream Deck, volume de chaque app, et ta session Claude Code en direct.", color = Color.White.copy(alpha = .6f), fontSize = 15.sp)
-        if (failed) Text("Le PC ne répond pas : vérifie qu'Island PC tourne (icône près de l'horloge) et que vous êtes sur le même Wi-Fi.", color = Color(0xFFFFB340), fontSize = 14.sp)
+        val err by Pc.error.collectAsState()
+        if (failed) Text(err.ifBlank { "Le PC ne répond pas : vérifie qu'Island PC tourne (icône près de l'horloge) et que vous êtes sur le même Wi-Fi." }, color = Color(0xFFFFB340), fontSize = 14.sp)
         StepCard("1", "Sur le PC, une seule fois", "Télécharge et lance IslandPC.exe. Il se met près de l'horloge et démarre avec Windows.") {
             Pill("Télécharger IslandPC.exe", Color.White, Color.Black) {
                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Louca90/Island-/releases/download/pc-latest/IslandPC.exe")))

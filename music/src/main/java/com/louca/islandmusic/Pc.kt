@@ -57,9 +57,17 @@ object Pc {
             }
             val ok = c.responseCode
             val txt = (if (ok >= 400) c.errorStream else c.inputStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
-            if (ok == 401) { online.value = false; null } else JSONObject(txt)
+            if (ok == 401) { error.value = "Code incorrect : regarde celui affiché dans la fenêtre Island PC."; online.value = false; null }
+            else { error.value = ""; JSONObject(txt) }
+        }.onFailure { e ->
+            error.value = when (e) {
+                is java.net.SocketTimeoutException, is java.net.ConnectException -> "Le PC ne répond pas : autorise Island PC dans le pare-feu Windows (réseaux privés) et vérifie le même Wi-Fi."
+                else -> "Connexion impossible : ${e.javaClass.simpleName} ${e.message ?: ""}".trim()
+            }
         }.getOrNull().also { if (it == null && online.value != false) online.value = false }
     }
+
+    val error = MutableStateFlow("")
 
     data class Found(val name: String, val addr: String)
 
