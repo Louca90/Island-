@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -1384,25 +1385,57 @@ private fun PcSetup(failed: Boolean) {
     val ctx = LocalContext.current
     var addr by remember { mutableStateOf(Pc.address.value) }
     var code by remember { mutableStateOf(Pc.code.value) }
+    var found by remember { mutableStateOf<List<Pc.Found>>(emptyList()) }
+    var searching by remember { mutableStateOf(true) }
+    var manual by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        while (true) {
+            searching = true
+            val f = Pc.discover()
+            found = f; searching = false
+            if (f.size == 1 && addr.isBlank()) addr = f[0].addr
+            delay(4000)
+        }
+    }
+    val field = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 24.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Contrôle du PC", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Boutons façon Stream Deck, volume de chaque app, et ta session Claude Code en direct.", color = Color.White.copy(alpha = .6f), fontSize = 15.sp)
-        if (failed) Text("Le PC ne répond pas : vérifie qu'island_pc.py tourne et que vous êtes sur le même Wi-Fi.", color = Color(0xFFFFB340), fontSize = 14.sp)
-        StepCard("1", "Sur le PC", "Une seule fois : installe, puis lance le petit programme.") {
-            Bullet("Télécharge island_pc.py (dossier pc du dépôt Island).")
-            Bullet("Dans un terminal : py -m pip install pycaw comtypes psutil")
-            Bullet("Puis : py island_pc.py — il affiche une adresse et un code.")
-            Pill("Ouvrir island_pc.py", Color.White, Color.Black) {
-                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Louca90/Island-/blob/main/pc/island_pc.py")))
+        if (failed) Text("Le PC ne répond pas : vérifie qu'Island PC tourne (icône près de l'horloge) et que vous êtes sur le même Wi-Fi.", color = Color(0xFFFFB340), fontSize = 14.sp)
+        StepCard("1", "Sur le PC, une seule fois", "Télécharge et lance IslandPC.exe. Il se met près de l'horloge et démarre avec Windows.") {
+            Pill("Télécharger IslandPC.exe", Color.White, Color.Black) {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Louca90/Island-/releases/download/pc-latest/IslandPC.exe")))
             }
+            Bullet("Si Windows SmartScreen bloque : Informations complémentaires › Exécuter quand même.")
+            Bullet("Quand Windows le demande, autorise les réseaux privés.")
         }
-        StepCard("2", "Relie le téléphone", "Même Wi-Fi que le PC (ou Tailscale de loin).") {
-            OutlinedTextField(addr, { addr = it.trim() }, singleLine = true, placeholder = { Text("192.168.1.20:8765") }, shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(code, { code = it.trim() }, singleLine = true, placeholder = { Text("Code à 6 chiffres") }, shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White), modifier = Modifier.fillMaxWidth())
-            Pill("Connecter", Green, Color.Black, enabled = addr.isNotBlank() && code.length >= 4) {
+        StepCard("2", "Choisis ton PC", if (searching && found.isEmpty()) "Recherche sur le Wi-Fi…" else if (found.isEmpty()) "Aucun PC trouvé pour l'instant." else "Trouvé sur le Wi-Fi :") {
+            found.forEach { f ->
+                val sel = addr == f.addr
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = if (sel) .16f else .06f))
+                        .clickable { addr = f.addr }.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DeviceIcon("computer", if (sel) Green else Color.White, 20.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(f.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(f.addr, color = Color.White.copy(alpha = .5f), fontSize = 12.sp, style = Num)
+                    }
+                }
+            }
+            if (manual || found.isEmpty() && !searching)
+                OutlinedTextField(addr, { addr = it.trim() }, singleLine = true, label = { Text("Adresse (Tailscale ou IP)") }, placeholder = { Text("192.168.1.20:8765") },
+                    shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+            else Text("Entrer l'adresse à la main", color = Color.White.copy(alpha = .5f), fontSize = 13.sp, modifier = Modifier.clickable { manual = true })
+        }
+        StepCard("3", "Tape le code", "Il est affiché dans la fenêtre Island PC.") {
+            OutlinedTextField(code, { code = it.filter(Char::isDigit).take(6) }, singleLine = true, placeholder = { Text("6 chiffres") }, shape = RoundedCornerShape(16.dp),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                colors = field, modifier = Modifier.fillMaxWidth())
+            Pill("Connecter", Green, Color.Black, enabled = addr.isNotBlank() && code.length == 6) {
                 Pc.save(addr, code); scope.launch { Pc.hello(); Pc.refreshButtons() }
             }
         }

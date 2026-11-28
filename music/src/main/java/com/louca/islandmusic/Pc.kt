@@ -61,6 +61,37 @@ object Pc {
         }.getOrNull().also { if (it == null && online.value != false) online.value = false }
     }
 
+    data class Found(val name: String, val addr: String)
+
+    /** Shouts on the Wi-Fi; every Island PC answers with its name. ~1.5 s. */
+    suspend fun discover(): List<Found> = withContext(Dispatchers.IO) {
+        val out = LinkedHashMap<String, Found>()
+        runCatching {
+            java.net.DatagramSocket().use { s ->
+                s.broadcast = true; s.soTimeout = 400
+                val msg = "ISLAND?".toByteArray()
+                val end = System.currentTimeMillis() + 1600
+                var sent = 0L
+                while (System.currentTimeMillis() < end) {
+                    if (System.currentTimeMillis() - sent > 500) {
+                        runCatching { s.send(java.net.DatagramPacket(msg, msg.size, java.net.InetAddress.getByName("255.255.255.255"), 8766)) }
+                        sent = System.currentTimeMillis()
+                    }
+                    val buf = ByteArray(512); val p = java.net.DatagramPacket(buf, buf.size)
+                    try {
+                        s.receive(p)
+                        val j = JSONObject(String(buf, 0, p.length))
+                        if (j.optInt("island") == 1) {
+                            val a = "${p.address.hostAddress}:${j.optInt("port", 8765)}"
+                            out[a] = Found(j.optString("name", "PC"), a)
+                        }
+                    } catch (_: java.net.SocketTimeoutException) {}
+                }
+            }
+        }
+        out.values.toList()
+    }
+
     suspend fun hello() {
         val r = req("GET", "/hello")
         online.value = r != null

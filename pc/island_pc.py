@@ -5,10 +5,10 @@ Island PC — the computer side of Island Music's "PC" screen (Windows).
   • Volume of each app on its own (Spotify, Discord, games…)
   • The Claude Code session running on this PC, live
 
-Install once:   py -m pip install pycaw comtypes psutil
-Run:            py island_pc.py
-Then in Island Music › PC: type the address and the code printed below.
-Windows asks once whether Python may use the network: allow "Private networks".
+Normal use: IslandPC.exe (GitHub release "pc-…"): an icon near the clock, starts with Windows,
+the phone finds it by itself on the Wi-Fi and only asks for the code.
+From source:  py -m pip install pycaw comtypes psutil pystray pillow  then  py island_pc.py
+Windows asks once whether it may use the network: allow "Private networks".
 """
 import ctypes
 import glob
@@ -18,12 +18,17 @@ import secrets
 import socket
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 8765
-HERE = os.path.dirname(os.path.abspath(__file__))
+DISCOVERY = 8766
+FROZEN = getattr(sys, "frozen", False)
+HERE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "IslandPC") if FROZEN \
+    else os.path.dirname(os.path.abspath(__file__))
+os.makedirs(HERE, exist_ok=True)
 CONF = os.path.join(HERE, "island_pc.json")
 
 DEFAULT_BUTTONS = [
@@ -58,6 +63,19 @@ def load_conf():
 
 
 CONFIG = load_conf()
+_conf_mtime = os.path.getmtime(CONF)
+
+
+def fresh():
+    """Edits to island_pc.json apply right away, no restart."""
+    global CONFIG, _conf_mtime
+    try:
+        m = os.path.getmtime(CONF)
+        if m != _conf_mtime:
+            CONFIG = load_conf(); _conf_mtime = m
+    except Exception:
+        pass
+    return CONFIG
 
 # ------------------------------------------------------------------ actions
 
@@ -207,7 +225,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def _auth(self):
-        if self.headers.get("X-Code") != CONFIG["code"]:
+        if self.headers.get("X-Code") != fresh()["code"]:
             self._send(401, {"error": "code"})
             return False
         return True
@@ -226,7 +244,7 @@ class H(BaseHTTPRequestHandler):
                 self._send(200, {"name": socket.gethostname()})
             elif path == "/buttons":
                 self._send(200, {"buttons": [{"id": i, "label": b["label"], "color": b.get("color", "#333333")}
-                                             for i, b in enumerate(CONFIG["buttons"])]})
+                                             for i, b in enumerate(fresh()["buttons"])]})
             elif path == "/audio":
                 m = master()
                 self._send(200, {"master": round(m.GetMasterVolumeLevelScalar() * 100), "muted": bool(m.GetMute()),
@@ -244,7 +262,7 @@ class H(BaseHTTPRequestHandler):
         try:
             b = self._body()
             if self.path == "/press":
-                run_action(CONFIG["buttons"][int(b["id"])]["action"])
+                run_action(fresh()["buttons"][int(b["id"])]["action"])
             elif self.path == "/volume":
                 if b.get("app") == "master":
                     m = master()
@@ -271,15 +289,169 @@ def local_ips():
         s.close()
     except Exception:
         pass
-    for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-        ips.add(info[4][0])
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except Exception:
+        pass
     return sorted(i for i in ips if not i.startswith("127."))
 
 
+# ------------------------------------------------------------------ discovery: the phone shouts, we answer
+
+def discovery():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("0.0.0.0", DISCOVERY))
+    while True:
+        try:
+            data, addr = s.recvfrom(256)
+            if data.startswith(b"ISLAND?"):
+                s.sendto(json.dumps({"island": 1, "name": socket.gethostname(), "port": PORT}).encode(), addr)
+        except Exception:
+            time.sleep(1)
+
+
+# ------------------------------------------------------------------ start with Windows
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_get():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, "IslandPC")
+            return True
+    except Exception:
+        return False
+
+
+def autostart_set(on: bool):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            cmd = f'"{sys.executable}"' if FROZEN else f'"{sys.executable.replace("python.exe", "pythonw.exe")}" "{os.path.abspath(__file__)}"'
+            winreg.SetValueEx(k, "IslandPC", 0, winreg.REG_SZ, cmd + " --tray")
+        else:
+            try:
+                winreg.DeleteValue(k, "IslandPC")
+            except FileNotFoundError:
+                pass
+
+
+# ------------------------------------------------------------------ window + tray icon
+
+def tray_image(size=64):
+    from PIL import Image, ImageDraw
+    im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((2, 2, size - 2, size - 2), radius=size // 4, fill=(18, 18, 22, 255))
+    w = size * 0.62; h = size * 0.24
+    d.rounded_rectangle(((size - w) / 2, (size - h) / 2, (size + w) / 2, (size + h) / 2), radius=h / 2, fill=(30, 215, 96, 255))
+    return im
+
+
+def gui(start_hidden: bool):
+    import tkinter as tk
+    BG, FG, DIM, GREEN = "#111114", "#FFFFFF", "#8A8A93", "#1ED760"
+    root = tk.Tk()
+    root.title("Island PC")
+    root.configure(bg=BG)
+    root.resizable(False, False)
+    try:
+        from PIL import ImageTk
+        root._ic = ImageTk.PhotoImage(tray_image(64))
+        root.iconphoto(True, root._ic)
+    except Exception:
+        pass
+
+    def lbl(t, size=11, color=FG, bold=False, pady=0):
+        l = tk.Label(root, text=t, bg=BG, fg=color, font=("Segoe UI", size, "bold" if bold else "normal"), justify="left", anchor="w")
+        l.pack(fill="x", padx=28, pady=pady)
+        return l
+
+    lbl("Island PC", 20, bold=True, pady=(24, 0))
+    lbl("Prêt. Ouvre Island Music › page PC : ton téléphone trouve ce PC tout seul.", 10, DIM, pady=(2, 18))
+    lbl("Code à taper sur le téléphone", 10, DIM)
+    code = lbl(CONFIG["code"], 34, GREEN, bold=True)
+    lbl("Adresse (si le téléphone ne le trouve pas)", 10, DIM, pady=(14, 0))
+    addr = lbl("", 13)
+
+    def refresh():
+        code.config(text=fresh()["code"])
+        addr.config(text="\n".join(f"{ip}:{PORT}" for ip in local_ips()) or "pas de réseau")
+        root.after(5000, refresh)
+    refresh()
+
+    auto = tk.BooleanVar(value=autostart_get())
+    tk.Checkbutton(root, text="  Lancer au démarrage de Windows", variable=auto, command=lambda: autostart_set(auto.get()),
+                   bg=BG, fg=FG, selectcolor=BG, activebackground=BG, activeforeground=FG, font=("Segoe UI", 11),
+                   anchor="w").pack(fill="x", padx=24, pady=(18, 4))
+
+    row = tk.Frame(root, bg=BG); row.pack(fill="x", padx=28, pady=(10, 26))
+
+    def btn(t, cmd, bg="#26262C", fg=FG):
+        tk.Button(row, text=t, command=cmd, bg=bg, fg=fg, activebackground=bg, activeforeground=fg, relief="flat", bd=0,
+                  font=("Segoe UI", 10, "bold"), padx=14, pady=8, cursor="hand2").pack(side="left", padx=(0, 8))
+
+    btn("Modifier les boutons", lambda: os.startfile(CONF))
+    btn("Nouveau code", lambda: new_code())
+    btn("Masquer", lambda: root.withdraw())
+
+    def new_code():
+        c = load_conf(); c["code"] = f"{secrets.randbelow(1_000_000):06d}"
+        with open(CONF, "w", encoding="utf-8") as f:
+            json.dump(c, f, ensure_ascii=False, indent=2)
+        code.config(text=fresh()["code"])
+
+    def show():
+        root.deiconify(); root.lift(); root.focus_force()
+
+    root.protocol("WM_DELETE_WINDOW", root.withdraw)  # closing keeps it running in the tray
+
+    try:
+        import pystray
+        menu = pystray.Menu(
+            pystray.MenuItem("Ouvrir Island PC", lambda: root.after(0, show), default=True),
+            pystray.MenuItem("Modifier les boutons", lambda: os.startfile(CONF)),
+            pystray.MenuItem("Lancer au démarrage", lambda: (autostart_set(not autostart_get()), root.after(0, lambda: auto.set(autostart_get()))),
+                             checked=lambda _: autostart_get()),
+            pystray.MenuItem("Quitter", lambda: (icon.stop(), root.after(0, root.destroy))),
+        )
+        icon = pystray.Icon("IslandPC", tray_image(64), "Island PC", menu)
+        icon.run_detached()
+    except Exception:
+        root.protocol("WM_DELETE_WINDOW", root.destroy)  # no tray: closing quits
+        start_hidden = False
+    if start_hidden:
+        root.withdraw()
+    root.mainloop()
+    os._exit(0)
+
+
+def main():
+    try:
+        server = ThreadingHTTPServer(("0.0.0.0", PORT), H)
+    except OSError:
+        # already running: just bring nothing up twice
+        if FROZEN:
+            ctypes.windll.user32.MessageBoxW(0, "Island PC tourne déjà (icône près de l'horloge).", "Island PC", 0x40)
+        return
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=discovery, daemon=True).start()
+    if FROZEN and not os.path.exists(os.path.join(HERE, ".installed")):
+        # first launch: start with Windows by default
+        try:
+            autostart_set(True)
+        except Exception:
+            pass
+        open(os.path.join(HERE, ".installed"), "w").close()
+    if "--console" in sys.argv:
+        print(f"Island PC prêt — code {CONFIG['code']} — " + ", ".join(f"{ip}:{PORT}" for ip in local_ips()))
+        threading.Event().wait()
+    gui(start_hidden="--tray" in sys.argv)
+
+
 if __name__ == "__main__":
-    print("\n  Island PC est prêt.\n")
-    for ip in local_ips():
-        print(f"  Adresse :  {ip}:{PORT}")
-    print(f"  Code    :  {CONFIG['code']}\n")
-    print(f"  Boutons : modifie {CONF} puis relance.\n")
-    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+    main()

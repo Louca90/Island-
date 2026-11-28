@@ -1,0 +1,45 @@
+name: Island PC (Windows)
+
+# Builds IslandPC.exe (tray app, starts with Windows) and publishes it as release "pc-latest".
+on:
+  push:
+    branches: [main]
+    paths: ['pc/**', '.github/workflows/pc.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Dependencies
+        run: python -m pip install pyinstaller pycaw comtypes psutil pystray pillow
+      - name: Icon
+        run: python pc/make_icon.py
+      - name: Build
+        run: pyinstaller --onefile --noconsole --name IslandPC --icon pc/icon.ico --hidden-import pystray._win32 --hidden-import comtypes.stream pc/island_pc.py
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/IslandPC.exe -ArgumentList '--console' -PassThru
+          Start-Sleep 8
+          $code = (Get-Content "$env:APPDATA/IslandPC/island_pc.json" | ConvertFrom-Json).code
+          $r = Invoke-RestMethod http://127.0.0.1:8765/hello -Headers @{ 'X-Code' = $code }
+          Write-Host "hello -> $($r.name)"
+          $b = Invoke-RestMethod http://127.0.0.1:8765/buttons -Headers @{ 'X-Code' = $code }
+          Write-Host "buttons -> $($b.buttons.Count)"
+          Stop-Process $p
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release view pc-latest >/dev/null 2>&1 || gh release create pc-latest --title "Island PC (Windows)" \
+            --notes "Lance IslandPC.exe une fois : icône près de l'horloge, démarre avec Windows. Le téléphone le trouve tout seul sur le Wi-Fi." --target "$GITHUB_SHA"
+          gh release upload pc-latest dist/IslandPC.exe --clobber
