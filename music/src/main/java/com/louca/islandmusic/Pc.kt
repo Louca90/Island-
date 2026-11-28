@@ -122,25 +122,54 @@ object Pc {
         }.getOrNull()
     }
 
+    /** Quick /hello on one address, without touching any state. */
+    private suspend fun probe(addr: String): JSONObject? = withContext(Dispatchers.IO) {
+        runCatching {
+            val c = URL("http://$addr/hello").openConnection() as HttpURLConnection
+            c.connectTimeout = 1500; c.readTimeout = 2500
+            c.setRequestProperty("X-Code", code.value); c.setRequestProperty("Connection", "close")
+            val st = c.responseCode
+            val txt = c.inputStream.bufferedReader().use { it.readText() }
+            c.disconnect()
+            if (st == 200) JSONObject(txt) else null
+        }.getOrNull()
+    }
+
     /**
-     * Called every ~3 s by the PC page. 3 misses in a row → offline. On the 2nd miss the phone
-     * looks for the PC on the network again, in case the box gave it a new address.
+     * The PC can have several addresses (Ethernet + Wi-Fi, and the box may hand out new ones).
+     * Ask the network again and keep the first address of this PC that really answers.
+     */
+    private suspend fun relocate(): Boolean {
+        val name = pcName.value
+        val cands = discover().filter { name.isBlank() || it.name == name }.map { it.addr }.filter { it != address.value }
+        for (a in cands) if (probe(a) != null) {
+            android.util.Log.w("IslandPc", "PC moved: ${address.value} -> $a")
+            address.value = a; prefs?.edit()?.putString("addr", a)?.apply()
+            return true
+        }
+        return false
+    }
+
+    @Volatile private var lastRelocate = 0L
+
+    /**
+     * Called every ~3 s while the PC page is open (also on the setup screen, so it comes back by itself).
+     * A miss → look for the PC's other addresses; 3 misses in a row → offline.
      */
     suspend fun heartbeat() {
-        val r = req("GET", "/hello", timeout = 5000)
+        if (!configured) return
+        var r = req("GET", "/hello", timeout = 5000)
+        if (r == null && System.currentTimeMillis() - lastRelocate > 6000) {
+            lastRelocate = System.currentTimeMillis()
+            if (relocate()) r = req("GET", "/hello", timeout = 5000)
+        }
         if (r != null) {
             fails = 0; error.value = ""; online.value = true; wasOnline.value = true
             pcName.value = r.optString("name"); prefs?.edit()?.putString("name", pcName.value)?.apply()
             version.value = r.optString("version"); updateState.value = r.optString("update")
             return
         }
-        if (online.value == false && !wasOnline.value) return
         fails++
-        if (fails == 2 && pcName.value.isNotBlank()) {
-            discover().firstOrNull { it.name == pcName.value && it.addr != address.value }?.let { f ->
-                address.value = f.addr; prefs?.edit()?.putString("addr", f.addr)?.apply()
-            }
-        }
         if (fails >= 3) online.value = false
         android.util.Log.w("IslandPc", "heartbeat miss $fails online=${online.value} was=${wasOnline.value}")
     }

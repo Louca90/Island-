@@ -1300,8 +1300,7 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
     val look by Pc.look.collectAsState()
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf(false) }
-    LaunchedEffect(addr) {
-        if (!Pc.configured) return@LaunchedEffect
+    LaunchedEffect(Unit) {  // not keyed on the address: a switch to another address must not cancel the loop
         while (true) {
             Pc.heartbeat()
             if (Pc.online.value == true && Pc.buttons.value.isEmpty()) Pc.refreshButtons()
@@ -1746,7 +1745,7 @@ private fun PcSetup(failed: Boolean) {
     LaunchedEffect(Unit) {
         while (true) {
             searching = true
-            val f = Pc.discover()
+            val f = Pc.discover().distinctBy { it.name }  // one row per PC, even with Ethernet + Wi-Fi
             found = f; searching = false
             if (f.size == 1 && addr.isBlank()) addr = f[0].addr
             delay(4000)
