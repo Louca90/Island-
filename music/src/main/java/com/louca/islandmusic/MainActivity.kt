@@ -1780,12 +1780,6 @@ private fun SettingsScreen(close: () -> Unit) {
                     Pill("OK", Color.White.copy(alpha = .1f), Color.White, enabled = tsAddr.isNotBlank()) { Pc.addKnown(tsAddr); toast(ctx, "Adresse ajoutée : l'app l'utilisera hors de la maison") }
                 }
                 Hint("Hors de la maison, active Tailscale : l'app passe toute seule par cette adresse.")
-                SwitchRow("Écran éteint après un allumage à distance", "quand tu allumes le PC depuis l'app, son écran s'éteint dès qu'il est prêt", look.darkOnWake) {
-                    Pc.setLook(look.copy(darkOnWake = it))
-                }
-                SwitchRow("Ignorer le clavier et la souris du PC", "pendant ce temps (et avec le bouton écran) ; Ctrl+Alt+U sur le PC les rend, et ça se relâche tout seul après 15 min sans le tel", look.lockInput) {
-                    Pc.setLook(look.copy(lockInput = it))
-                }
                 Section("Boutons : colonnes") { Chips(listOf("3" to "3", "4" to "4", "5" to "5"), "${look.cols}") { Pc.setLook(look.copy(cols = it.toInt())) } }
                 Section("Boutons : style") { Chips(listOf("tile" to "Pastel", "solid" to "Plein", "outline" to "Contour"), look.style) { Pc.setLook(look.copy(style = it)) } }
                 Section("Claude : taille du texte") {
@@ -1804,37 +1798,6 @@ private fun SettingsScreen(close: () -> Unit) {
                     Pill("Changer de PC", Color(0x33FF453A), Color(0xFFFF6B6B), modifier = Modifier.weight(1f)) { Pc.forget(); close(); AppUi.goPage.value = 2 }
                 }
             }
-        }
-
-        SettingsGroup("Allumer le PC à distance", MIcons.Rounded.PowerSettingsNew) {
-            var relayOn by remember { mutableStateOf(RelayService.enabled(ctx)) }
-            val ra by Wol.relayAddr.collectAsState()
-            val rc by Wol.relayCode.collectAsState()
-            var addrT by remember { mutableStateOf(ra) }
-            var codeT by remember { mutableStateOf(rc) }
-            val mac = remember(resumed) { Wol.mac(ctx) }
-            Hint(if (mac.isNotBlank()) "Adresse du PC : $mac" else "L'adresse du PC est apprise à la première connexion au PC allumé.")
-            Text("Ce téléphone-ci est le relais", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            SwitchRow("Servir de relais", "à activer sur le tel qui reste à la maison, branché et sur le Wi-Fi", relayOn) { on ->
-                relayOn = on; RelayService.set(ctx, on)
-                if (on) runCatching {
-                    ctx.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
-                }
-            }
-            if (relayOn) Hint("Code du relais : ${RelayService.code(ctx)} · Installe Tailscale sur ce tel et note son adresse Tailscale (100.x.x.x).")
-            Text("Ce téléphone allume le PC via le relais", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
-            OutlinedTextField(addrT, { addrT = it.trim() }, singleLine = true, label = { Text("Adresse Tailscale du relais") }, placeholder = { Text("100.x.x.x") },
-                shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White))
-            OutlinedTextField(codeT, { codeT = it.filter(Char::isDigit).take(6) }, singleLine = true, label = { Text("Code du relais") },
-                shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Pill("Enregistrer", Color.White.copy(alpha = .1f), Color.White) { Wol.saveRelay(ctx, addrT, codeT); toast(ctx, "Relais enregistré") }
-                if (mac.isNotBlank()) Pill("Allumer le PC", Color.White, Color.Black) { scope.launch { Wol.wake(ctx) } }
-            }
-            val ws by Wol.state.collectAsState()
-            if (ws.isNotBlank()) Hint(ws)
         }
 
         SettingsGroup("Widget", MIcons.Rounded.Apps) {
@@ -2010,19 +1973,6 @@ private fun Gauge(label: String, pct: Float?, sub: String?, modifier: Modifier) 
     }
 }
 
-/** "Allumer le PC": Wake-on-LAN, through the relay phone left at home. */
-@Composable
-private fun WakeButton(modifier: Modifier = Modifier) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val st by Wol.state.collectAsState()
-    if (Wol.mac(ctx).isBlank()) return
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Pill("Allumer le PC", Color.White, Color.Black) { scope.launch { Wol.wake(ctx) } }
-        if (st.isNotBlank()) Text(st, color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
-    }
-}
-
 @Composable
 private fun Reconnecting(show: Boolean) {
     val err by Pc.error.collectAsState()
@@ -2033,7 +1983,6 @@ private fun Reconnecting(show: Boolean) {
                 Text("Changer", color = Color.White.copy(alpha = .7f), fontSize = 13.sp, modifier = Modifier.clickable { Pc.wasOnline.value = false })
             }
             if (err.isNotBlank()) Text(err, color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
-            WakeButton(Modifier.padding(top = 6.dp))
         }
     }
 }
@@ -2061,10 +2010,7 @@ private fun PcHeader(editing: Boolean, toggleEdit: () -> Unit, openSettings: () 
             RoundIcon("Volume des apps", onClick = openMixer) { SpeakerIcon(Color.White, 20.dp, 2) }
             val sc = rememberCoroutineScope()
             val cx = LocalContext.current
-            val locked by Pc.locked.collectAsState()
-            if (locked) RoundIcon("Rendre le clavier et la souris au PC", on = true, onClick = { sc.launch { Pc.giveBack(); toast(cx, "Clavier et souris du PC réactivés") } }) {
-                androidx.compose.material3.Icon(MIcons.Rounded.LockOpen, null, tint = Color.Black, modifier = Modifier.size(19.dp))
-            } else RoundIcon("Éteindre l'écran du PC", onClick = { sc.launch { if (Pc.screenOff()) toast(cx, if (Pc.look.value.lockInput) "Écran éteint, clavier et souris du PC ignorés" else "Écran du PC éteint") } }) {
+            RoundIcon("Éteindre l'écran du PC", onClick = { sc.launch { if (Pc.screenOff()) toast(cx, "Écran du PC éteint") } }) {
                 androidx.compose.material3.Icon(MIcons.Rounded.DesktopAccessDisabled, null, tint = Color.White, modifier = Modifier.size(19.dp))
             }
             RoundIcon("Réglages", onClick = openSettings) { GearIcon(Color.White, 20.dp) }
@@ -2630,7 +2576,6 @@ private fun PcSetup(failed: Boolean) {
         Text("Boutons façon Stream Deck, volume de chaque app, et ta session Claude Code en direct.", color = Color.White.copy(alpha = .6f), fontSize = 15.sp)
         val err by Pc.error.collectAsState()
         if (failed) Text(err.ifBlank { "Le PC ne répond pas : vérifie qu'Island PC tourne (icône près de l'horloge) et que vous êtes sur le même Wi-Fi." }, color = Color(0xFFFFB340), fontSize = 14.sp)
-        if (failed) WakeButton()
         StepCard("1", "Sur le PC, une seule fois", "Télécharge et lance IslandPC.exe. Il se met près de l'horloge et démarre avec Windows.") {
             Pill("Télécharger IslandPC.exe", Color.White, Color.Black) {
                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Louca90/Island-/releases/download/pc-latest/IslandPC.exe")))

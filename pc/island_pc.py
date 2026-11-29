@@ -1103,109 +1103,6 @@ def screen_off():
     ctypes.windll.user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)  # WM_SYSCOMMAND, SC_MONITORPOWER, off
 
 
-# ------------------------------------------------------------------ remote session: screen off + local keyboard/mouse ignored
-
-LOCK = {"on": False, "tid": 0, "since": 0.0}
-
-
-def _lock_thread():
-    import ctypes.wintypes as wt
-    user32, kernel32 = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32")
-    LRESULT = ctypes.c_ssize_t
-    HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
-
-    class KBD(ctypes.Structure):
-        _fields_ = [("vkCode", wt.DWORD), ("scanCode", wt.DWORD), ("flags", wt.DWORD), ("time", wt.DWORD), ("extra", ctypes.c_size_t)]
-
-    class MSL(ctypes.Structure):
-        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long), ("data", wt.DWORD), ("flags", wt.DWORD), ("time", wt.DWORD), ("extra", ctypes.c_size_t)]
-
-    user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wt.HINSTANCE, wt.DWORD]
-    user32.SetWindowsHookExW.restype = wt.HHOOK
-    user32.CallNextHookEx.argtypes = [wt.HHOOK, ctypes.c_int, wt.WPARAM, wt.LPARAM]
-    user32.CallNextHookEx.restype = LRESULT
-    user32.UnhookWindowsHookEx.argtypes = [wt.HHOOK]
-    kernel32.GetModuleHandleW.restype = wt.HMODULE
-    held = {"ctrl": False, "alt": False}
-
-    def kb(n, w, l):
-        if n == 0:
-            k = ctypes.cast(l, ctypes.POINTER(KBD)).contents
-            if k.flags & 0x10:  # injected: it's the phone (shortcuts, text) → let it through
-                return user32.CallNextHookEx(None, n, w, l)
-            down = w in (0x100, 0x104)
-            if k.vkCode in (0x11, 0xA2, 0xA3):
-                held["ctrl"] = down
-            if k.vkCode in (0x12, 0xA4, 0xA5):
-                held["alt"] = down
-            if down and k.vkCode == 0x55 and held["ctrl"] and held["alt"]:  # Ctrl+Alt+U: give the PC back
-                threading.Thread(target=input_lock, args=(False,), daemon=True).start()
-            return 1
-        return user32.CallNextHookEx(None, n, w, l)
-
-    def ms(n, w, l):
-        if n == 0:
-            m = ctypes.cast(l, ctypes.POINTER(MSL)).contents
-            if m.flags & 0x1:  # injected
-                return user32.CallNextHookEx(None, n, w, l)
-            return 1
-        return user32.CallNextHookEx(None, n, w, l)
-
-    kb_cb, ms_cb = HOOKPROC(kb), HOOKPROC(ms)  # kept alive for as long as the hooks exist
-    mod = kernel32.GetModuleHandleW(None)
-    h1 = user32.SetWindowsHookExW(13, kb_cb, mod, 0)  # WH_KEYBOARD_LL
-    h2 = user32.SetWindowsHookExW(14, ms_cb, mod, 0)  # WH_MOUSE_LL
-    LOCK["tid"] = kernel32.GetCurrentThreadId()
-    msg = wt.MSG()
-    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-        user32.TranslateMessage(ctypes.byref(msg)); user32.DispatchMessageW(ctypes.byref(msg))
-    user32.UnhookWindowsHookEx(h1); user32.UnhookWindowsHookEx(h2)
-    LOCK["tid"] = 0
-
-
-def input_lock(on: bool):
-    if on and not LOCK["on"]:
-        LOCK["on"] = True; LOCK["since"] = time.time()
-        threading.Thread(target=_lock_thread, daemon=True, name="lock").start()
-        log("input lock on")
-    elif not on and LOCK["on"]:
-        LOCK["on"] = False
-        if LOCK["tid"]:
-            ctypes.windll.user32.PostThreadMessageW(LOCK["tid"], 0x0012, 0, 0)  # WM_QUIT
-        log("input lock off")
-
-
-def remote_start(lock: bool):
-    """The phone just woke the PC (or asked for it): screen off, and the local keyboard/mouse ignored if wanted."""
-    screen_off()
-    if lock:
-        input_lock(True)
-
-
-def _lock_watch():
-    while True:
-        time.sleep(30)
-        if LOCK["on"]:
-            if time.time() - LAST_SEEN["t"] > 15 * 60:  # the phone is gone: give the PC back by itself
-                input_lock(False)
-            elif time.time() - LOCK["since"] > 0:
-                screen_off()  # keep it dark (a notification may have woken the monitor)
-
-
-def wake_macs():
-    """MAC addresses of the wired network cards (for Wake-on-LAN)."""
-    import psutil
-    out = []
-    for name, addrs in psutil.net_if_addrs().items():
-        st = psutil.net_if_stats().get(name)
-        if not st or not st.isup or "wi-fi" in name.lower() or "wlan" in name.lower() or "loopback" in name.lower():
-            continue
-        for a in addrs:
-            if a.family == psutil.AF_LINK and a.address and a.address != "00-00-00-00-00-00":
-                out.append(a.address.replace("-", ":").upper())
-    return out
-
-
 def claude_status():
     if not CLAUDE_RUN["new"] and CLAUDE_RUN.get("pending"):
         hit = glob.glob(os.path.join(PROJECTS, "*", CLAUDE_RUN["pending"] + ".jsonl"))
@@ -1324,7 +1221,7 @@ class H(BaseHTTPRequestHandler):
         try:
             if path == "/hello":
                 self._send(200, {"name": socket.gethostname(), "version": VERSION, "latest": UPDATE["latest"],
-                                 "update": UPDATE["state"], "states": states(), "claude": claude_running(), "macs": wake_macs(), "locked": LOCK["on"], "ips": local_ips(), "port": PORT, "rev": int(_conf_mtime * 1000) % 2_000_000_000})
+                                 "update": UPDATE["state"], "states": states(), "claude": claude_running(), "ips": local_ips(), "port": PORT, "rev": int(_conf_mtime * 1000) % 2_000_000_000})
             elif path in ("/", "/ui"):
                 body = EDITOR_HTML.encode("utf-8")
                 self.send_response(200)
@@ -1401,11 +1298,7 @@ class H(BaseHTTPRequestHandler):
             elif self.path == "/projects/open":
                 open_in_vscode(str(b.get("name", "")))
             elif self.path == "/screen/off":
-                remote_start(bool(b.get("lock")))
-            elif self.path == "/remote/start":
-                remote_start(bool(b.get("lock", True)))
-            elif self.path == "/remote/stop":
-                input_lock(False)
+                screen_off()
             elif self.path == "/claude/stop":
                 if claude_running():
                     CLAUDE_RUN["proc"].kill()
@@ -1748,7 +1641,6 @@ def main():
     threading.Thread(target=discovery_forever, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()
     threading.Thread(target=_awake_loop, daemon=True).start()
-    threading.Thread(target=_lock_watch, daemon=True).start()
     if FROZEN and not os.path.exists(os.path.join(HERE, ".installed")):
         # first launch: start with Windows by default
         try:

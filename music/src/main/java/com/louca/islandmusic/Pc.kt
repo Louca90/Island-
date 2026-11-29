@@ -44,10 +44,6 @@ data class PcLook(
     val claudeSession: String = "", // "" = the most recent one, "new" = a new conversation
     /** For a new conversation: the project folder it starts in ("" = a plain discussion). */
     val claudeProject: String = "",
-    /** After "Allumer le PC": switch its screen off as soon as it's back. */
-    val darkOnWake: Boolean = true,
-    /** …and ignore the PC's own keyboard and mouse meanwhile (Ctrl+Alt+U on the PC gives them back). */
-    val lockInput: Boolean = true,
 )
 
 /** Talks to Island PC on the computer (same network, or Tailscale). */
@@ -88,16 +84,14 @@ object Pc {
         look.value = PcLook(
             p.getInt("cols", 3), p.getString("style", "tile") ?: "tile", p.getInt("csize", 14),
             p.getBoolean("ctools", true), p.getString("csession", "") ?: "", p.getString("cproject", "") ?: "",
-            p.getBoolean("darkwake", true), p.getBoolean("lockinput", true),
         )
-        Wol.load(ctx)
         appCtx = ctx.applicationContext
     }
 
     fun setLook(l: PcLook) {
         look.value = l
         prefs?.edit()?.putInt("cols", l.cols)?.putString("style", l.style)?.putInt("csize", l.claudeSize)
-            ?.putBoolean("ctools", l.claudeTools)?.putString("csession", l.claudeSession)?.putString("cproject", l.claudeProject)?.putBoolean("darkwake", l.darkOnWake)?.putBoolean("lockinput", l.lockInput)?.apply()
+            ?.putBoolean("ctools", l.claudeTools)?.putString("csession", l.claudeSession)?.putString("cproject", l.claudeProject)?.apply()
     }
 
     val configured get() = address.value.isNotBlank() && code.value.isNotBlank()
@@ -205,15 +199,8 @@ object Pc {
             pcName.value = r.optString("name"); prefs?.edit()?.putString("name", pcName.value)?.apply()
             version.value = r.optString("version"); updateState.value = r.optString("update")
             if (r.has("claude")) claudeRunning.value = r.optBoolean("claude")
-            locked.value = r.optBoolean("locked")
             // every address of the PC (home network, Tailscale 100.x…): tried by themselves when the current one fails
             r.optJSONArray("ips")?.let { ips -> val port = r.optInt("port", 8765); for (i in 0 until ips.length()) addKnown("${ips.getString(i)}:$port") }
-            // just woken from the phone: dark screen (and local keyboard/mouse off) right away
-            if (System.currentTimeMillis() - wokeAt < 10 * 60_000L) {
-                wokeAt = 0
-                if (look.value.darkOnWake) req("POST", "/remote/start", JSONObject().put("lock", look.value.lockInput))
-            }
-            r.optJSONArray("macs")?.optString(0)?.takeIf { it.isNotBlank() }?.let { m -> appCtx?.let { if (Wol.mac(it) != m) Wol.saveMac(it, m) } }
             r.optJSONObject("states")?.let { j ->
                 if (System.currentTimeMillis() - lastToggle > 2500) {
                     val m = HashMap<String, Boolean>()
@@ -414,12 +401,7 @@ object Pc {
             r.optDouble("ram_total").toFloat(), opt("gpu_load"), opt("cpu_temp"), opt("gpu_temp"), r.optBoolean("sensors"))
     }
 
-    suspend fun screenOff() = req("POST", "/screen/off", JSONObject().put("lock", look.value.lockInput)) != null
-    suspend fun giveBack() { req("POST", "/remote/stop", JSONObject()); locked.value = false }
-    /** The PC's own keyboard and mouse are being ignored. */
-    val locked = MutableStateFlow(false)
-    /** Set when "Allumer le PC" asked for the PC to start. */
-    @Volatile var wokeAt = 0L
+    suspend fun screenOff() = req("POST", "/screen/off", JSONObject()) != null
 
     // ---- projects (folders in Louca on the PC)
 
