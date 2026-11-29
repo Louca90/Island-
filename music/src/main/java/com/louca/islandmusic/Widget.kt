@@ -78,6 +78,7 @@ class MusicWidget : AppWidgetProvider() {
             val pending = goAsync()
             Spotify.scope.launch {
                 if (Spotify.playback.value == null || ticks++ % 10 == 0) runCatching { Spotify.refresh() }
+                if (ticks % 200 == 0) runCatching { Updater.check(ctx) }
                 updateAll(ctx)
                 pending.finish()
             }

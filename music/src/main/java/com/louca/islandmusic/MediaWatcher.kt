@@ -49,6 +49,7 @@ class MediaWatcher : NotificationListenerService() {
         Spotify.scope.launch {
             runCatching { Spotify.refresh() }
             MusicWidget.updateAll(applicationContext)
+            runCatching { Updater.check(applicationContext) }  // at most every 3 h
         }
     }
 
