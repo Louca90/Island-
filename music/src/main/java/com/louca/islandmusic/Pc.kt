@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -65,7 +66,8 @@ object Pc {
     val look = MutableStateFlow(PcLook())
     /** On/off of the PC toggles: mic (muted), mute, dark, awake. */
     val states = MutableStateFlow<Map<String, Boolean>>(emptyMap())
-    private val icons = java.util.concurrent.ConcurrentHashMap<String, Any>()  // key -> Bitmap, or false = none
+    /** key -> Bitmap, or the time a "no icon" answer was seen (asked again after a while: the PC may have it later). */
+    private val icons = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
     fun init(ctx: Context) {
         if (prefs != null) return
@@ -190,7 +192,7 @@ object Pc {
             }
             // buttons changed on the PC (editor) → reload them
             val rev = r.optLong("rev")
-            if (rev != 0L && rev != buttonsRev) { buttonsRev = rev; refreshButtons() }
+            if (rev != 0L && rev != buttonsRev) { buttonsRev = rev; icons.clear(); refreshButtons() }
             return
         }
         fails++
@@ -280,25 +282,36 @@ object Pc {
         if (r != null && r.has("on")) states.value = states.value + (name to r.getBoolean("on"))
     }
 
-    private suspend fun bytes(path: String): ByteArray? = withContext(Dispatchers.IO) {
-        if (!configured) return@withContext null
+    /** (HTTP status, body); status 0 = no answer at all. */
+    private suspend fun bytes(path: String): Pair<Int, ByteArray?> = withContext(Dispatchers.IO) {
+        if (!configured) return@withContext 0 to null
         runCatching {
             val c = URL("http://${address.value}$path").openConnection() as HttpURLConnection
-            c.connectTimeout = 3000; c.readTimeout = 10000
+            c.connectTimeout = 3000; c.readTimeout = 30000   // the PC may need a moment for a new icon
             c.setRequestProperty("X-Code", code.value); c.setRequestProperty("Connection", "close")
             val st = c.responseCode
             val b = if (st == 200) c.inputStream.use { it.readBytes() } else null
-            c.disconnect(); b
-        }.getOrNull()
+            c.disconnect(); st to b
+        }.getOrElse { 0 to null }
     }
 
+    private val iconLock = kotlinx.coroutines.sync.Semaphore(2)
+
     private suspend fun icon(key: String, path: String): android.graphics.Bitmap? {
-        icons[key]?.let { return it as? android.graphics.Bitmap }
-        val b = bytes(path)
+        when (val c = icons[key]) {
+            is android.graphics.Bitmap -> return c
+            is Long -> if (System.currentTimeMillis() - c < 10 * 60_000L) return null   // "none" — ask again in 10 min
+        }
+        val (st, b) = iconLock.withPermit { bytes(path) }
         val bmp = b?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
-        if (bmp != null || b == null && online.value == true) icons[key] = bmp ?: false
+        when {
+            bmp != null -> icons[key] = bmp
+            st == 404 -> icons[key] = System.currentTimeMillis()   // only a real "no icon" is remembered; a failure is retried
+        }
         return bmp
     }
+
+    suspend fun openEditor() = req("POST", "/openeditor", JSONObject()) != null
 
     /** The real icon of a key's app, as Windows shows it (null if there is none). */
     suspend fun buttonIcon(index: Int, b: DeckButton) =

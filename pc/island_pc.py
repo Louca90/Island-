@@ -883,6 +883,8 @@ class H(BaseHTTPRequestHandler):
                 with open(CONF, "w", encoding="utf-8") as f:
                     json.dump(c, f, ensure_ascii=False, indent=2)
                 fresh()
+            elif self.path == "/openeditor":  # the phone's "edit on the PC" button
+                open_editor()
             elif self.path == "/update":
                 threading.Thread(target=check_update, daemon=True).start()
             elif self.path == "/volume":

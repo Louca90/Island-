@@ -1823,6 +1823,8 @@ private fun SettingsScreen(close: () -> Unit) {
     }
 }
 
+private fun toast(ctx: Context, t: String) = android.widget.Toast.makeText(ctx, t, android.widget.Toast.LENGTH_SHORT).show()
+
 // ---- PC: stream deck, Claude live, per-app volume
 
 /** Which PC sheet is open (shown above everything, like the mixer). */
@@ -1835,11 +1837,7 @@ private object PcUi {
 private fun PcSheets() {
     val edit by PcUi.edit.collectAsState()
     val guide by PcUi.guide.collectAsState()
-    AnimatedVisibility(edit != null, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
-        var last by remember { mutableStateOf(-1) }
-        edit?.let { last = it }
-        ButtonEditor(last) { PcUi.edit.value = null }
-    }
+
     AnimatedVisibility(guide, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { ClaudeGuide { PcUi.guide.value = false } }
 }
 
@@ -1852,7 +1850,8 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
     val look by Pc.look.collectAsState()
     val states by Pc.states.collectAsState()
     val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf(false) }
+    val ctxPc = LocalContext.current
+    val editing = false   // keys are edited on the PC (Island PC › Modifier les boutons)
     LaunchedEffect(Unit) {  // not keyed on the address: a switch to another address must not cancel the loop
         while (true) {
             Pc.heartbeat()
@@ -1876,18 +1875,24 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
             items(buttons.size) { i ->
                 val bt = buttons[i]
                 DeckKey(i, bt, look.style, editing, states) {
-                    if (editing) PcUi.edit.value = i
-                    else scope.launch {
+                    scope.launch {
                         if (bt.type == "toggle") Pc.toggle(bt.target)
                         else { if (bt.isAppKey) Pc.flipApp(i); Pc.press(i) }
                     }
                 }
             }
-            if (editing || buttons.isEmpty()) item { AddKey { PcUi.edit.value = -1 } }
+            if (buttons.isEmpty()) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .06f)).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Aucun bouton pour l'instant", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Ajoute-les depuis le PC : Island PC › Modifier les boutons.", color = Color.White.copy(alpha = .6f), fontSize = 13.sp)
+                    Pill("Ouvrir l'éditeur sur le PC", Color.White, Color.Black) { scope.launch { Pc.openEditor() } }
+                }
+            }
         }
     }
     val header: @Composable () -> Unit = {
-        PcHeader(editing, { editing = !editing }, { AppUi.settings.value = true }) { Pc.mixerOpen.value = true }
+        PcHeader(editing, { scope.launch { if (Pc.openEditor()) toast(ctxPc, "Éditeur ouvert sur le PC") } }, { AppUi.settings.value = true }) { Pc.mixerOpen.value = true }
     }
     if (landscape) Row(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1941,7 +1946,7 @@ private fun PcHeader(editing: Boolean, toggleEdit: () -> Unit, openSettings: () 
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (editing) Pill("Terminé", Color.White, Color.Black, onClick = toggleEdit)
         else {
-            RoundIcon("Modifier les boutons", onClick = toggleEdit) { PencilIcon(Color.White, 18.dp) }
+            RoundIcon("Modifier les boutons sur le PC", onClick = toggleEdit) { PencilIcon(Color.White, 18.dp) }
             RoundIcon("Volume des apps", onClick = openMixer) { SpeakerIcon(Color.White, 20.dp, 2) }
             RoundIcon("Réglages", onClick = openSettings) { GearIcon(Color.White, 20.dp) }
         }
@@ -2174,170 +2179,6 @@ private val Presets: List<Preset> = run {
         p("Liens", "GitHub", 0xFF2C2C2E, "code", "url", "https://github.com"),
         p("Liens", "Gmail", 0xFFFF453A, "mail", "url", "https://mail.google.com"),
     )
-}
-
-/** Create or change one key: library, name, icon, colour, what it does — with a "Tester" button. */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-@Composable
-private fun ButtonEditor(index: Int, close: () -> Unit) {
-    val all by Pc.buttons.collectAsState()
-    val start = all.getOrNull(index) ?: DeckButton("", KeyColors[(all.size * 5) % KeyColors.size])
-    var b by remember(index) { mutableStateOf(start) }
-    var picker by remember(index) { mutableStateOf(false) }
-    var library by remember(index) { mutableStateOf(index < 0) }
-    var appList by remember { mutableStateOf<List<PcApp>?>(null) }
-    var query by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-    val field = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White)
-    fun commit(list: List<DeckButton>) { scope.launch { Pc.saveButtons(list) }; close() }
-    Sheet(close) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            KeyBadge(-1, b.copy(label = b.label.ifBlank { "?" }), "tile", 44.dp)
-            Spacer(Modifier.width(14.dp))
-            Text(if (index < 0) "Nouveau bouton" else "Modifier le bouton", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text(if (library) "Personnaliser" else "Bibliothèque", color = Green, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { library = !library }.padding(8.dp))
-        }
-        if (library) {
-            Text("Choisis un bouton tout prêt, tu pourras le modifier ensuite.", color = Color.White.copy(alpha = .6f), fontSize = 14.sp)
-            Presets.groupBy { it.group }.forEach { (g, list) ->
-                Section(g) {
-                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        list.forEach { pr ->
-                            Row(
-                                Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .08f))
-                                    .clickable { b = pr.b; library = false }.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                KeyBadge(-1, pr.b, "tile", 28.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text(pr.b.label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
-            }
-            return@Sheet
-        }
-        OutlinedTextField(b.label, { b = b.copy(label = it.take(30)) }, singleLine = true, label = { Text("Nom") },
-            shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-        Section("Couleur") {
-            Swatches(KeyColors.take(6), b.color) { b = b.copy(color = it) }
-            Swatches(KeyColors.drop(6), b.color) { b = b.copy(color = it) }
-        }
-        Section("Icône") {
-            Text(if (usesAppIcon(b)) "Auto : l'icône de l'app, prise sur le PC." else "Auto : l'icône de l'action.", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
-            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val autoOn = b.icon.isBlank()
-                Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(if (autoOn) Color.White else Color.White.copy(alpha = .08f))
-                    .clickable { b = b.copy(icon = "") }, contentAlignment = Alignment.Center) {
-                    Text("Auto", color = if (autoOn) Color.Black else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                KeyIcons.forEach { (k, v) ->
-                    val on = b.icon == "mi:$k"
-                    Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(if (on) Color.White else Color.White.copy(alpha = .08f))
-                        .clickable { b = b.copy(icon = "mi:$k") }.semantics { contentDescription = k }, contentAlignment = Alignment.Center) {
-                        androidx.compose.material3.Icon(v, null, tint = if (on) Color.Black else Color.White, modifier = Modifier.size(22.dp))
-                    }
-                }
-            }
-            OutlinedTextField(if (b.icon.startsWith("mi:")) "" else b.icon, { b = b.copy(icon = it.trim().take(4)) }, singleLine = true,
-                label = { Text("…ou un emoji") }, shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.width(160.dp))
-        }
-        Section("Action") {
-            Chips(ActionTypes, b.type) { t ->
-                b = b.copy(type = t, target = if (t == b.type) b.target else when (t) { "media" -> "playpause"; "toggle" -> "mic"; "power" -> "shutdown"; else -> "" })
-            }
-        }
-        when (b.type) {
-            "app" -> {
-                val shown = b.target.substringAfterLast('\\').substringAfterLast('!').ifBlank { "aucune" }
-                Text("App : $shown", color = Color.White.copy(alpha = .7f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Pill(if (picker) "Masquer la liste" else "Choisir une app du PC", Color.White.copy(alpha = .12f), Color.White) {
-                    picker = !picker
-                    if (picker && appList == null) scope.launch { appList = Pc.installedApps() }
-                }
-                if (picker) {
-                    OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Rechercher") },
-                        shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-                    val list = appList
-                    if (list == null) Text("Chargement des apps du PC…", color = Color.White.copy(alpha = .5f), fontSize = 14.sp)
-                    else Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                        list.filter { query.isBlank() || it.name.contains(query, true) }.take(80).forEach { a ->
-                            Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                    .clickable { b = b.copy(target = a.target, label = b.label.ifBlank { a.name.take(30) }, icon = ""); picker = false }
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                val ic by produceState<android.graphics.Bitmap?>(null, a.target) { value = Pc.appIcon(a.target) }
-                                Box(Modifier.size(28.dp)) { ic?.let { androidx.compose.foundation.Image(it.asImageBitmap(), null, Modifier.fillMaxSize()) } }
-                                Spacer(Modifier.width(12.dp))
-                                Text(a.name, color = Color.White, fontSize = 15.sp)
-                            }
-                        }
-                    }
-                }
-                OutlinedTextField(b.target, { b = b.copy(target = it) }, singleLine = true, label = { Text("…ou chemin / lien (spotify:, C:\\…)") },
-                    shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-                SwitchRow("Rappuyer ferme l'app", "si elle est déjà ouverte, le bouton la ferme (il s'allume quand l'app tourne)", b.closeIfOpen) { b = b.copy(closeIfOpen = it) }
-                if (b.closeIfOpen) OutlinedTextField(b.process, { b = b.copy(process = it.trim()) }, singleLine = true, label = { Text("Programme à surveiller (auto si vide)") },
-                    placeholder = { Text("ex. Discord.exe") }, shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-            }
-            "url" -> OutlinedTextField(b.target, { b = b.copy(target = it.trim()) }, singleLine = true, label = { Text("Lien") },
-                placeholder = { Text("https://…") }, shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-            "folder" -> OutlinedTextField(b.target, { b = b.copy(target = it) }, singleLine = true, label = { Text("Dossier, ex. ~\\Documents ou D:\\Jeux") },
-                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-            "keys" -> {
-                OutlinedTextField(b.target, { b = b.copy(target = it.lowercase().replace(" ", "")) }, singleLine = true, label = { Text("Touches, ex. ctrl+shift+s") },
-                    shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-                Text("Touches possibles : ctrl, shift, alt, win, tab, enter, esc, space, f1…f12, printscreen, flèches (left, up…), lettres et chiffres.",
-                    color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
-                Chips(KeyPresets, b.target) { k -> b = b.copy(target = k, label = b.label.ifBlank { KeyPresets.first { it.first == k }.second }) }
-                if (b.target == "win+alt+r" || b.target == "win+alt+g") Text("Utilise la Xbox Game Bar de Windows : elle doit être activée (Paramètres › Jeux).",
-                    color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
-            }
-            "toggle" -> {
-                Chips(listOf("mic" to "Micro", "mute" to "Son du PC", "dark" to "Mode sombre", "awake" to "Rester éveillé"), b.target) {
-                    b = b.copy(target = it)
-                }
-                Text("Le bouton s'allume quand c'est actif, et suit l'état réel du PC.", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
-            }
-            "text" -> OutlinedTextField(b.target, { b = b.copy(target = it) }, label = { Text("Texte à écrire là où est le curseur") }, minLines = 3,
-                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-            "media" -> Chips(listOf("playpause" to "Lecture / pause", "next" to "Suivant", "prev" to "Précédent", "volup" to "Volume +", "voldown" to "Volume −"), b.target) {
-                b = b.copy(target = it)
-            }
-            "command" -> OutlinedTextField(b.target, { b = b.copy(target = it) }, singleLine = true, label = { Text("Commande (comme dans Exécuter / cmd)") },
-                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-            "close" -> OutlinedTextField(b.target, { b = b.copy(target = it.trim()) }, singleLine = true, label = { Text("Nom du programme, ex. Discord.exe") },
-                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-            "power" -> {
-                Chips(listOf("shutdown" to "Éteindre", "restart" to "Redémarrer", "hibernate" to "Hiberner", "logoff" to "Déconnecter la session"), b.target) {
-                    b = b.copy(target = it)
-                }
-                Text("Il faut appuyer deux fois sur le bouton pour confirmer.", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
-            }
-            else -> Text("Rien à régler pour cette action.", color = Color.White.copy(alpha = .5f), fontSize = 14.sp)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (b.type != "power") Pill("Tester", Color.White.copy(alpha = .12f), Color.White) { scope.launch { Pc.run(b) } }
-            Pill("Enregistrer", Green, Color.Black, enabled = b.label.isNotBlank(), modifier = Modifier.weight(1f)) {
-                commit(if (index < 0) all + b else all.mapIndexed { i, x -> if (i == index) b else x })
-            }
-        }
-        if (index >= 0) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Pill("←", Color.White.copy(alpha = .08f), Color.White, enabled = index > 0) {
-                commit(all.toMutableList().apply { set(index, b); add(index - 1, removeAt(index)) })
-            }
-            Pill("→", Color.White.copy(alpha = .08f), Color.White, enabled = index < all.lastIndex) {
-                commit(all.toMutableList().apply { set(index, b); add(index + 1, removeAt(index)) })
-            }
-            Pill("Supprimer", Color(0x33FF453A), Color(0xFFFF6B6B), modifier = Modifier.weight(1f)) {
-                commit(all.filterIndexed { i, _ -> i != index })
-            }
-        }
-    }
 }
 
 private fun agoFr(epochSec: Long): String {
