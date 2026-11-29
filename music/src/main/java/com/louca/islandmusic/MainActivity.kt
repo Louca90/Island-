@@ -14,6 +14,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import kotlin.math.roundToInt
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.drawscope.scale
@@ -116,6 +118,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1846,7 +1849,6 @@ private fun Hint(t: String, warn: Boolean = false) =
 private fun SettingsScreen(close: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    BackHandler { close() }
     var resumed by remember { mutableIntStateOf(0) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { resumed++; onPauseOrDispose { } }
 
@@ -1871,21 +1873,8 @@ private fun SettingsScreen(close: () -> Unit) {
     val canInstall = remember(resumed) { Updater.canInstall(ctx) }
     val instant = remember(resumed) { MediaWatcher.granted(ctx) }
 
-    Column(
-        Modifier.fillMaxSize().background(Color(0xFF0C0C0E)).windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Réglages", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Tap(44.dp, "Fermer", close) {
-                Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
-                    androidx.compose.material3.Icon(MIcons.Rounded.Close, null, tint = Color.White, modifier = Modifier.size(22.dp))
-                }
-            }
-        }
-
-        SettingsGroup("Spotify", MIcons.Rounded.MusicNote) {
+    val groups = listOf(
+        SetGroup("Spotify", if (signedIn) "Compte connecté" else "Pas connecté", MIcons.Rounded.MusicNote, Color(0xFF1DB954)) {
             Text(if (signedIn) "Compte connecté" else "Pas connecté", color = Color.White, fontSize = 15.sp)
             Hint("Client ID : " + if (clientId.length > 8) clientId.take(4) + "…" + clientId.takeLast(4) else clientId.ifBlank { "aucun" })
             Pill("Batterie de Spotify : « Non restreinte »", Color.White.copy(alpha = .1f), Color.White, modifier = Modifier.fillMaxWidth()) {
@@ -1898,9 +1887,8 @@ private fun SettingsScreen(close: () -> Unit) {
                     Spotify.signOut(); Spotify.setClientId(""); close()
                 }
             }
-        }
-
-        SettingsGroup("PC", MIcons.Rounded.DesktopWindows) {
+        },
+        SetGroup("PC", if (!Pc.configured) "Aucun PC associé" else "${pcName.ifBlank { "PC" }} · ${if (pcOnline == true) "connecté" else "hors ligne"}", MIcons.Rounded.DesktopWindows, Color(0xFF0A84FF)) {
             if (!Pc.configured) {
                 Hint("Aucun PC associé. Boutons Stream Deck, volume de chaque app et Claude en direct.")
                 Pill("Associer un PC", Green, Color.Black, modifier = Modifier.fillMaxWidth()) { close(); AppUi.goPage.value = 2 }
@@ -1939,28 +1927,24 @@ private fun SettingsScreen(close: () -> Unit) {
                     Pill("Changer de PC", Color(0x33FF453A), Color(0xFFFF6B6B), modifier = Modifier.weight(1f)) { Pc.forget(); close(); AppUi.goPage.value = 2 }
                 }
             }
-        }
-
-        SettingsGroup("Widget", MIcons.Rounded.Apps) {
+        },
+        SetGroup("Widget", "Écran d'accueil", MIcons.Rounded.Apps, Color(0xFFFF9F0A)) {
             Pill("Personnaliser le widget", Color.White.copy(alpha = .1f), Color.White, modifier = Modifier.fillMaxWidth()) { AppUi.widget.value = true }
             SwitchRow("Mise à jour instantanée", if (instant) "le widget suit Spotify tout seul, même app fermée" else "à autoriser : accès aux notifications", instant) {
                 MediaWatcher.openSettings(ctx)
             }
-        }
-
-        SettingsGroup("Fond animé", MIcons.Rounded.GraphicEq) {
+        },
+        SetGroup("Fond animé", if (bassOn) "Réagit aux basses" else "Suit la pochette", MIcons.Rounded.GraphicEq, Color(0xFFBF5AF2)) {
             SwitchRow("Réagit aux basses", "si le son vient d'un autre appareil, le micro écoute la pièce (rien n'est enregistré)", bassOn) { on ->
                 Spotify.setBass(on)
                 if (on && ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                     askMic.launch(android.Manifest.permission.RECORD_AUDIO)
             }
-        }
-
-        SettingsGroup("Horloge", MIcons.Rounded.Schedule) {
+        },
+        SetGroup("Horloge", "${FaceNames.size} cadrans StandBy", MIcons.Rounded.Schedule, Color(0xFFFF453A)) {
             Hint("Fais défiler l'écran horloge de haut en bas pour changer de style (ça tourne en boucle). Appui long sur une horloge pour changer sa couleur.")
-        }
-
-        SettingsGroup("Mises à jour", MIcons.Rounded.SystemUpdate) {
+        },
+        SetGroup("Mises à jour", "Island Music ${Updater.versionName(ctx)}", MIcons.Rounded.SystemUpdate, Color(0xFF30D158)) {
             Text("Island Music ${Updater.versionName(ctx)}" + (if (upd.isNotBlank()) " · $upd" else ""), color = Color.White, fontSize = 15.sp)
             SwitchRow("Mise à jour automatique", "vérifie à chaque ouverture et toutes les 20 min, puis s'installe", auto) { Updater.setAuto(ctx, it) }
             if (!canInstall) {
@@ -1973,7 +1957,110 @@ private fun SettingsScreen(close: () -> Unit) {
                 scope.launch { Updater.check(ctx, manual = true) }
             }
         }
-        Spacer(Modifier.height(20.dp))
+    )
+    var openG by remember { mutableIntStateOf(-1) }
+    val rowBounds = remember { mutableStateMapOf<Int, androidx.compose.ui.geometry.Rect>() }
+    val p = remember { androidx.compose.animation.core.Animatable(0f) }
+    fun back() { scope.launch { p.animateTo(0f, spring(.92f, 380f)); openG = -1 } }
+    BackHandler { if (openG >= 0) back() else close() }
+    Box(Modifier.fillMaxSize().background(Color(0xFF0C0C0E))) {
+        Column(
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp).graphicsLayer { alpha = 1f - p.value.coerceIn(0f, 1f) }) {
+                Text("Réglages", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Tap(44.dp, "Fermer", close) {
+                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.Icon(MIcons.Rounded.Close, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+            val shift = with(LocalDensity.current) { 260.dp.toPx() }
+            groups.forEachIndexed { i, g ->
+                SetRow(g, Modifier.onGloballyPositioned { rowBounds[i] = it.boundsInRoot() }.graphicsLayer {
+                    if (openG >= 0) {
+                        val pv = p.value
+                        if (i == openG) alpha = 0f
+                        else { translationY = (if (i < openG) -1f else 1f) * shift * pv; alpha = (1f - pv).coerceIn(0f, 1f) }
+                    }
+                }) {
+                    if (openG < 0) { openG = i; scope.launch { p.snapTo(0f); p.animateTo(1f, spring(.82f, 230f)) } }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+        if (openG >= 0) {
+            val g = groups[openG]
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val to = androidx.compose.ui.geometry.Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+                val pv = p.value
+                MorphCard(rowBounds[openG] ?: to, to, pv, 24.dp, 0.dp, lerp(Color(0xFF1A1A1D), Color(0xFF0C0C0E), pv.coerceIn(0f, 1f))) {
+                    val inA = ((pv - .45f) / .55f).coerceIn(0f, 1f)
+                    if (inA < 1f) Box(Modifier.graphicsLayer { alpha = 1f - inA }) { SetRow(g, Modifier) { } }
+                    if (inA > 0f) Column(
+                        Modifier.fillMaxSize().graphicsLayer { alpha = inA; translationY = (1f - inA) * 50f }
+                            .windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Tap(44.dp, "Retour", { back() }) {
+                                Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
+                                    androidx.compose.material3.Icon(MIcons.AutoMirrored.Rounded.ArrowBack, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                                }
+                            }
+                            Text(g.title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        }
+                        SetHero(g)
+                        g.content(this)
+                        Spacer(Modifier.height(24.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class SetGroup(
+    val title: String, val sub: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val color: Color,
+    val content: @Composable ColumnScope.() -> Unit,
+)
+
+@Composable
+private fun SetRow(g: SetGroup, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = .07f))
+            .clickable(onClickLabel = "Ouvrir ${g.title}") { onClick() }.padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(g.color), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.Icon(g.icon, null, tint = Color.White, modifier = Modifier.size(23.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(g.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(g.sub, color = Color.White.copy(alpha = .5f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        androidx.compose.material3.Icon(MIcons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Color.White.copy(alpha = .3f))
+    }
+}
+
+/** The colored banner at the top of a settings page: two soft orbs drifting, the icon breathing. */
+@Composable
+private fun SetHero(g: SetGroup) {
+    val tr = rememberInfiniteTransition(label = "hero")
+    val t by tr.animateFloat(0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(6000, easing = LinearEasing)), label = "ht")
+    Box(
+        Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(28.dp))
+            .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(g.color, lerp(g.color, Color.Black, .45f)))),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawCircle(Color.White.copy(alpha = .16f), size.height * .7f, Offset(size.width * .86f + 14.dp.toPx() * kotlin.math.cos(t), size.height * .1f + 10.dp.toPx() * kotlin.math.sin(t)))
+            drawCircle(Color.Black.copy(alpha = .16f), size.height * .42f, Offset(size.width * .12f + 12.dp.toPx() * kotlin.math.sin(t), size.height * 1.05f + 8.dp.toPx() * kotlin.math.cos(t)))
+        }
+        androidx.compose.material3.Icon(g.icon, null, tint = Color.White, modifier = Modifier.size(54.dp)
+            .graphicsLayer { val k = 1f + .06f * kotlin.math.sin(t * 2); scaleX = k; scaleY = k })
     }
 }
 
@@ -1991,6 +2078,10 @@ private object PcUi {
     /** The window opened full screen, and where its card was (so it can grow out of it and back). */
     val window = kotlinx.coroutines.flow.MutableStateFlow<Pair<Pc.PcWindow, androidx.compose.ui.geometry.Rect>?>(null)
     val windowClosing = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** A key opened into its panel (volume, mic, app launch). */
+    val key = kotlinx.coroutines.flow.MutableStateFlow<KeyOpen?>(null)
+    /** Where the Claude card sits, so full screen grows out of it. */
+    var claudeFrom = androidx.compose.ui.geometry.Rect.Zero
 }
 
 @Composable
@@ -1999,12 +2090,8 @@ private fun PcSheets() {
     val picker by PcUi.sessions.collectAsState()
     val full by PcUi.claudeFull.collectAsState()
 
-    AnimatedVisibility(full, enter = fadeIn(tween(200)) + androidx.compose.animation.slideInVertically { it / 6 }, exit = fadeOut(tween(200))) {
-        BackHandler { PcUi.claudeFull.value = false }
-        Column(Modifier.fillMaxSize().background(Color(0xF20C0C0E)).windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(12.dp)) {
-            ClaudeFeed(Modifier.weight(1f), full = true)
-        }
-    }
+    ClaudeMorph(full)
+    KeyMorph()
     AnimatedVisibility(picker, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { SessionPicker { PcUi.sessions.value = false } }
     WindowViewer()
     AnimatedVisibility(guide, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { ClaudeGuide { PcUi.guide.value = false } }
@@ -2481,13 +2568,22 @@ private fun DeckKey(
     val bg = lerp(Color.White.copy(alpha = .05f), base, .25f + .75f * litF)
     val fg = if (style == "solid" && litF > .5f && WidgetStyle.lum(b.color) > .6f) Color.Black else Color.White
     val needsConfirm = b.confirm || b.type == "power"
+    var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val kind = if (editing || index < 0) null else morphKind(b)
     fun fire(hold: Boolean) {
+        if (!hold && kind != null) {  // this key opens into its panel, which does the action
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+            PcUi.key.value = KeyOpen(index, b, bounds, kind, lit); return
+        }
         val f = if (hold) onHold ?: return else onTap
         busy = true
         haptic.performHapticFeedback(if (hold) androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress else androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
         scope.launch { result = runCatching { f() }.getOrDefault(false); busy = false }
     }
-    Box(Modifier.then(if (b.wide) Modifier.aspectRatio(2.08f) else Modifier.aspectRatio(1f)).graphicsLayer { scaleX = sc; scaleY = sc }) {
+    val opened by PcUi.key.collectAsState()
+    val hidden = opened?.index == index && kind != null
+    Box(Modifier.then(if (b.wide) Modifier.aspectRatio(2.08f) else Modifier.aspectRatio(1f)).onGloballyPositioned { bounds = it.boundsInRoot() }
+        .graphicsLayer { scaleX = sc; scaleY = sc; alpha = if (hidden) 0f else 1f }) {
         Box(
             Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(bg)
                 .then(if (style == "outline") Modifier.border(2.dp, col.copy(alpha = .4f + .6f * litF), RoundedCornerShape(22.dp)) else Modifier)
@@ -2792,7 +2888,8 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
     LaunchedEffect(Unit) { Pc.refreshSessions() }
     LaunchedEffect(running) { while (running) { delay(1500); Pc.pollClaude() } }
     LaunchedEffect(items.size, pending, running) { val n = items.size + (if (pending.isNotBlank()) 1 else 0) + (if (running) 1 else 0); if (n > 0) state.animateScrollToItem(n - 1) }
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = .07f)).padding(14.dp)) {
+    Column(modifier.fillMaxWidth().then(if (!full) Modifier.onGloballyPositioned { PcUi.claudeFrom = it.boundsInRoot() } else Modifier)
+        .clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = .07f)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val pulse by rememberInfiniteTransition(label = "cp").animateFloat(.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "cpa")
             val live = active || running
@@ -3138,6 +3235,216 @@ private fun WidgetPreview(st: WidgetStyle, pb: Playback?, cover: android.graphic
                 } else PlayPauseIcon(pb?.playing == true, fg, 30.dp)
             }
             Tap(40.dp, "Suivant", { nextT++; Spotify.next() }) { SkipIcon(true, nextT, fg, 24.dp) }
+        }
+    }
+}
+
+// ---- things that grow out of where you touched them
+
+private data class KeyOpen(val index: Int, val b: DeckButton, val from: androidx.compose.ui.geometry.Rect, val kind: String, val wasLit: Boolean?)
+
+/** Keys that open into a panel: volume (a big slider), the mic (its wave), apps (a ring that fills, then ✓). */
+private fun morphKind(b: DeckButton): String? = when {
+    b.type == "media" && (b.target == "volup" || b.target == "voldown") -> "volume"
+    b.type == "toggle" && b.target == "mute" -> "volume"
+    b.type == "toggle" && b.target == "mic" -> "mic"
+    b.type == "app" || b.type == "launch" -> "launch"
+    else -> null
+}
+
+/** A card that goes from [from] to [to] as [p] goes 0 → 1 (springs may overshoot a little). */
+@Composable
+private fun MorphCard(
+    from: androidx.compose.ui.geometry.Rect, to: androidx.compose.ui.geometry.Rect, p: Float,
+    fromR: Dp, toR: Dp, color: Color, content: @Composable BoxScope.() -> Unit,
+) {
+    val d = LocalDensity.current
+    fun l(a: Float, b: Float) = a + (b - a) * p
+    val w = l(from.width, to.width).coerceAtLeast(1f); val h = l(from.height, to.height).coerceAtLeast(1f)
+    val r = with(d) { (fromR + (toR - fromR) * p.coerceIn(0f, 1f)).toPx() }
+    Box(
+        Modifier.offset { IntOffset(l(from.left, to.left).roundToInt(), l(from.top, to.top).roundToInt()) }
+            .size(with(d) { w.toDp() }, with(d) { h.toDp() })
+            .graphicsLayer { shape = RoundedCornerShape(r); clip = true; shadowElevation = 28f * p.coerceIn(0f, 1f) }
+            .background(color),
+        content = content,
+    )
+}
+
+@Composable
+private fun KeyMorph() {
+    val open by PcUi.key.collectAsState()
+    val k = open ?: return
+    val p = remember(k) { androidx.compose.animation.core.Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var closing by remember(k) { mutableStateOf(false) }
+    fun close() {
+        if (closing) return; closing = true
+        scope.launch { p.animateTo(0f, spring(.9f, 380f)); if (PcUi.key.value == k) PcUi.key.value = null }
+    }
+    LaunchedEffect(k) { p.animateTo(1f, spring(.8f, 240f)) }
+    BackHandler { close() }
+    val col = Color(k.b.color)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val d = LocalDensity.current
+        val W = constraints.maxWidth.toFloat(); val H = constraints.maxHeight.toFloat()
+        val m = with(d) { 20.dp.toPx() }
+        val tw = minOf(W - 2 * m, with(d) { 400.dp.toPx() })
+        val th = minOf(H - 2 * m - with(d) { 30.dp.toPx() }, with(d) { 620.dp.toPx() })
+        val to = androidx.compose.ui.geometry.Rect(Offset((W - tw) / 2, (H - th) / 2), androidx.compose.ui.geometry.Size(tw, th))
+        val pv = p.value; val pc = pv.coerceIn(0f, 1f)
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = pc }.background(Color(0xB3000000)).pointerInput(k) { detectTapGestures { close() } })
+        MorphCard(k.from, to, pv, 22.dp, 40.dp, lerp(col.copy(alpha = .4f), lerp(col, Color(0xFF0C0C0E), .45f), pc)) {
+            val inA = ((pv - .55f) / .45f).coerceIn(0f, 1f)
+            // the key's icon, while it's still small
+            if (inA < 1f) Box(Modifier.align(Alignment.Center).graphicsLayer { alpha = 1f - inA }) { KeyBadge(k.index, k.b, "tile", 44.dp) }
+            if (inA > 0f) Column(
+                Modifier.fillMaxSize().graphicsLayer { alpha = inA; translationY = (1f - inA) * 60f }.pointerInput(Unit) { detectTapGestures { } }.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(k.b.label, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    when (k.kind) {
+                        "volume" -> VolumePanel(col)
+                        "mic" -> MicPanel(col)
+                        else -> LaunchPanel(k, col) { close() }
+                    }
+                }
+                Tap(56.dp, "Fermer", { close() }) {
+                    Box(Modifier.size(52.dp).clip(RoundedCornerShape(26.dp)).background(Color.White.copy(alpha = .14f)), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.Icon(MIcons.Rounded.Close, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The PC's volume as one big slider you drag, and mute. */
+@Composable
+private fun VolumePanel(col: Color) {
+    val master by Pc.master.collectAsState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { Pc.refreshAudio() }
+    var v by remember { mutableFloatStateOf(-1f) }
+    LaunchedEffect(master) { if (v < 0f) master?.let { v = it.volume / 100f } }
+    val shown = if (v < 0f) 0f else v
+    val fill by animateFloatAsState(shown, spring(.85f, 500f), label = "vf")
+    LaunchedEffect(v) { if (v >= 0f) { delay(90); Pc.setVolume("master", (v * 100).roundToInt()) } }
+    val muted = master?.muted == true
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxHeight().padding(vertical = 14.dp)) {
+        BoxWithConstraints(
+            Modifier.weight(1f).width(116.dp).clip(RoundedCornerShape(38.dp)).background(Color.Black.copy(alpha = .3f))
+                .pointerInput(Unit) {
+                    fun at(y: Float) { v = (1f - y / size.height).coerceIn(0f, 1f) }
+                    detectTapGestures { at(it.y) }
+                }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures { ch, _ -> v = (1f - ch.position.y / size.height).coerceIn(0f, 1f) }
+                },
+        ) {
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(fill).background(if (muted) Color.White.copy(alpha = .35f) else Color.White))
+            Text(if (v < 0f) "…" else "${(shown * 100).roundToInt()}", color = if (fill > .18f) Color.Black else Color.White, fontSize = 30.sp,
+                fontWeight = FontWeight.Black, style = Num, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill(if (muted) "Son coupé" else "Couper le son", if (muted) Color.White else Color.Black.copy(alpha = .3f), if (muted) Color.Black else Color.White) {
+                scope.launch { Pc.setMuted("master", !muted) }
+            }
+            Pill("Par app", Color.Black.copy(alpha = .3f), Color.White) { PcUi.key.value = null; Pc.mixerOpen.value = true }
+        }
+    }
+}
+
+/** The mic: toggled as the key opens; a live wave while it's on, flat when it's off. */
+@Composable
+private fun MicPanel(col: Color) {
+    val states by Pc.states.collectAsState()
+    LaunchedEffect(Unit) { Pc.toggle("mic") }
+    val live = states["mic"] == false
+    val scope = rememberCoroutineScope()
+    val t by rememberInfiniteTransition(label = "mw").animateFloat(0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "mwt")
+    val amp by animateFloatAsState(if (live) 1f else .06f, tween(380), label = "ma")
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(30.dp)) {
+        Canvas(Modifier.size(220.dp, 120.dp)) {
+            val n = 9; val gap = size.width / n
+            for (i in 0 until n) {
+                val h = size.height * (.18f + .82f * amp * (.5f + .5f * kotlin.math.sin(t + i * .9f)) * (1f - kotlin.math.abs(i - n / 2) / (n * .75f)))
+                val x = gap * (i + .5f)
+                drawLine(Color.White, Offset(x, size.height / 2 - h / 2), Offset(x, size.height / 2 + h / 2), gap * .42f, StrokeCap.Round)
+            }
+        }
+        Pill(if (live) "Micro activé" else "Micro coupé", if (live) Color.Black.copy(alpha = .3f) else Color(0xFFFF453A), Color.White) {
+            scope.launch { Pc.toggle("mic") }
+        }
+    }
+}
+
+/** App keys: a ring fills while the PC opens (or closes) it, then a ✓ is drawn, then it goes back. */
+@Composable
+private fun LaunchPanel(k: KeyOpen, col: Color, done: () -> Unit) {
+    val ring = remember { androidx.compose.animation.core.Animatable(0f) }
+    val tick = remember { androidx.compose.animation.core.Animatable(0f) }
+    var ok by remember { mutableStateOf<Boolean?>(null) }
+    val closingApp = k.b.isAppKey && k.wasLit == true
+    LaunchedEffect(Unit) {
+        launch { ring.animateTo(.82f, tween(1100, easing = FastOutSlowInEasing)) }
+        if (k.b.isAppKey) Pc.flipApp(k.index)
+        val r = runCatching { Pc.press(k.index) }.getOrDefault(false)
+        ok = r
+        ring.animateTo(1f, tween(260))
+        tick.animateTo(1f, tween(380, easing = FastOutSlowInEasing))
+        delay(750); done()
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(22.dp)) {
+        Canvas(Modifier.size(150.dp)) {
+            val w = 10.dp.toPx(); val r = size.minDimension / 2 - w
+            drawCircle(Color.Black.copy(alpha = .3f), r, center, style = Stroke(w))
+            drawArc(if (ok == false) Color(0xFFFF453A) else Color.White, -90f, 360f * ring.value, false,
+                Offset(center.x - r, center.y - r), Size(2 * r, 2 * r), style = Stroke(w, cap = StrokeCap.Round))
+            val tk = tick.value
+            if (tk > 0f) {
+                val path = Path()
+                if (ok == false) {
+                    val a = r * .38f
+                    path.moveTo(center.x - a, center.y - a); path.lineTo(center.x + a, center.y + a)
+                    path.moveTo(center.x + a, center.y - a); path.lineTo(center.x - a, center.y + a)
+                } else {
+                    path.moveTo(center.x - r * .42f, center.y + r * .02f); path.lineTo(center.x - r * .1f, center.y + r * .34f); path.lineTo(center.x + r * .46f, center.y - r * .3f)
+                }
+                val pm = android.graphics.PathMeasure(path.asAndroidPath(), false)
+                var total = 0f; do { total += pm.length } while (pm.nextContour())
+                drawPath(path, Color.White, style = Stroke(w * 1.1f, cap = StrokeCap.Round, join = StrokeJoin.Round,
+                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(total * tk, total), 0f)))
+            }
+        }
+        Text(when (ok) { null -> if (closingApp) "Fermeture…" else "Ouverture sur le PC…"; false -> "Le PC n'a pas répondu"; else -> if (closingApp) "Fermé" else "Ouvert sur le PC" },
+            color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Claude full screen: grows out of its card on the PC page, and back into it. */
+@Composable
+private fun ClaudeMorph(full: Boolean) {
+    val p = remember { androidx.compose.animation.core.Animatable(0f) }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(full) {
+        if (full) { shown = true; p.animateTo(1f, spring(.82f, 220f)) }
+        else if (shown) { p.animateTo(0f, spring(.92f, 380f)); shown = false }
+    }
+    if (!shown) return
+    BackHandler { PcUi.claudeFull.value = false }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val W = constraints.maxWidth.toFloat(); val H = constraints.maxHeight.toFloat()
+        val to = androidx.compose.ui.geometry.Rect(0f, 0f, W, H)
+        val from = PcUi.claudeFrom.takeIf { it.width > 0f } ?: androidx.compose.ui.geometry.Rect(W * .1f, H * .4f, W * .9f, H * .9f)
+        val pv = p.value
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = pv.coerceIn(0f, 1f) }.background(Color(0x99000000)))
+        MorphCard(from, to, pv, 24.dp, 0.dp, lerp(Color(0xFF1E1E21), Color(0xFF0C0C0E), pv.coerceIn(0f, 1f))) {
+            val inA = ((pv - .45f) / .55f).coerceIn(0f, 1f)
+            if (inA > 0f) Column(Modifier.fillMaxSize().graphicsLayer { alpha = inA }.windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(12.dp)) {
+                ClaudeFeed(Modifier.weight(1f), full = true)
+            }
         }
     }
 }
