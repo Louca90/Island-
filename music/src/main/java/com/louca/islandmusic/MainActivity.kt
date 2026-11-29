@@ -416,7 +416,8 @@ private fun PlayerScreen() {
     Box(Modifier.fillMaxSize()) {
         DepthBackdrop(cover, accent, pb?.playing == true)
         // swipe sideways: player · big clock & calendar · library
-        val pager = androidx.compose.foundation.pager.rememberPagerState(pageCount = { 3 })
+        val pager = androidx.compose.foundation.pager.rememberPagerState(pageCount = { 4 })
+        PcLink()
         val goPage by AppUi.goPage.collectAsState()
         LaunchedEffect(goPage) { if (goPage >= 0) { pager.animateScrollToPage(goPage); AppUi.goPage.value = -1 } }
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -427,6 +428,7 @@ private fun PlayerScreen() {
                 when (page) {
                     1 -> ClockPage(pb, cover, accent, landscape)
                     2 -> PcPage(pb, cover, landscape)
+                    3 -> DeckPage(landscape)
                     else -> if (pb == null || track == null) {
                         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) { extras() }
                         NothingPlaying(problem, openDevices)
@@ -435,7 +437,7 @@ private fun PlayerScreen() {
             }
         }
         Box(Modifier.fillMaxWidth().height(if (landscape) 14.dp else 22.dp), contentAlignment = Alignment.Center) {
-            PageDots(pager.currentPage, 3, Modifier)
+            PageDots(pager.currentPage, 4, Modifier)
         }
         }
         // the widget needs to see Spotify's session to follow it: ask once, visibly, while it isn't allowed
@@ -1865,27 +1867,27 @@ private fun PcSheets() {
     AnimatedVisibility(guide, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { ClaudeGuide { PcUi.guide.value = false } }
 }
 
+/** Keeps the PC link alive while the app is open (both PC pages use it). */
+@Composable
+private fun PcLink() {
+    LaunchedEffect(Unit) {  // not keyed on the address: a switch to another address must not cancel the loop
+        while (true) {
+            if (Pc.configured) {
+                Pc.heartbeat()
+                if (Pc.online.value == true && Pc.buttons.value.isEmpty()) Pc.refreshButtons()
+            }
+            delay(3000)
+        }
+    }
+}
+
+/** The PC page: the song, how the PC is doing (load, temperatures) and Claude. */
 @Composable
 private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Boolean) {
     val addr by Pc.address.collectAsState()
     val online by Pc.online.collectAsState()
     val wasOnline by Pc.wasOnline.collectAsState()
-    val buttons by Pc.buttons.collectAsState()
     val look by Pc.look.collectAsState()
-    val states by Pc.states.collectAsState()
-    val scope = rememberCoroutineScope()
-    val ctxPc = LocalContext.current
-    val pages by Pc.pages.collectAsState()
-    val pagePrefs = remember { ctxPc.getSharedPreferences("pc", Context.MODE_PRIVATE) }
-    var curPage by remember { mutableStateOf(pagePrefs.getString("page", "") ?: "") }
-    val editing = false   // keys are edited on the PC (Island PC › Modifier les boutons)
-    LaunchedEffect(Unit) {  // not keyed on the address: a switch to another address must not cancel the loop
-        while (true) {
-            Pc.heartbeat()
-            if (Pc.online.value == true && Pc.buttons.value.isEmpty()) Pc.refreshButtons()
-            delay(3000)
-        }
-    }
     LaunchedEffect(addr, look.claudeSession) {
         while (true) { if (Pc.online.value == true) Pc.refreshClaude(); delay(1500) }
     }
@@ -1894,62 +1896,108 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
     if (!Pc.configured || (online == false && !wasOnline)) {
         PcSetup(online == false && Pc.configured); return
     }
-    val deck: @Composable (Modifier) -> Unit = { m ->
-        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-            androidx.compose.foundation.lazy.grid.GridCells.Fixed(look.cols + if (landscape) 1 else 0), m,
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(vertical = 4.dp),
-        ) {
-            if (pages.isNotEmpty()) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val all = listOf("") + pages
-                    items(all.size) { k ->
-                        val p = all[k]; val on = p == curPage
-                        Text(p.ifBlank { "Principal" }, color = if (on) Color.Black else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(if (on) Color.White else Color.White.copy(alpha = .1f))
-                                .clickable { curPage = p; pagePrefs.edit().putString("page", p).apply() }.padding(horizontal = 12.dp, vertical = 7.dp))
-                    }
-                }
-            }
-            val shown = buttons.withIndex().filter { it.value.page == curPage || (curPage !in pages && it.value.page.isBlank()) }
-            items(shown.size, span = { k -> androidx.compose.foundation.lazy.grid.GridItemSpan(if (shown[k].value.wide) minOf(2, maxLineSpan) else 1) }) { k ->
-                val (i, bt) = shown[k]
-                DeckKey(i, bt, look.style, editing, states, onHold = if (bt.hasHold) ({ Pc.press(i, hold = true) }) else null) {
-                    if (bt.type == "toggle") { Pc.toggle(bt.target); true }
-                    else { if (bt.isAppKey) Pc.flipApp(i); Pc.press(i) }
-                }
-            }
-            if (buttons.isEmpty()) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .06f)).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Aucun bouton pour l'instant", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Ajoute-les depuis le PC : Island PC › Modifier les boutons.", color = Color.White.copy(alpha = .6f), fontSize = 13.sp)
-                    Pill("Ouvrir l'éditeur sur le PC", Color.White, Color.Black) { scope.launch { Pc.openEditor() } }
-                }
-            }
-        }
-    }
     val header: @Composable () -> Unit = {
-        PcHeader(editing, { scope.launch { if (Pc.openEditor()) toast(ctxPc, "Éditeur ouvert sur le PC") } }, { AppUi.settings.value = true }) { Pc.mixerOpen.value = true }
+        PcHeader(false, {}, { AppUi.settings.value = true }, showEdit = false) { Pc.mixerOpen.value = true }
     }
     if (landscape) Row(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             header()
             Reconnecting(online == false)
             StatsRow()
-            deck(Modifier.weight(1f))
-        }
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            ClaudeFeed(Modifier.weight(1f))
+            Spacer(Modifier.weight(1f))
             MiniPlayer(pb, cover)
         }
+        ClaudeFeed(Modifier.weight(1.2f).fillMaxHeight())
     } else Column(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         header()
         Reconnecting(online == false)
         StatsRow()
         MiniPlayer(pb, cover)
-        deck(Modifier.heightIn(max = if (editing) 420.dp else 270.dp))
         ClaudeFeed(Modifier.weight(1f))
+    }
+}
+
+/**
+ * The buttons page: each page of buttons fills the screen, and you scroll up/down from one to the
+ * next — endlessly, it loops.
+ */
+@Composable
+private fun DeckPage(landscape: Boolean) {
+    val online by Pc.online.collectAsState()
+    val wasOnline by Pc.wasOnline.collectAsState()
+    val buttons by Pc.buttons.collectAsState()
+    val look by Pc.look.collectAsState()
+    val states by Pc.states.collectAsState()
+    val pages by Pc.pages.collectAsState()
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("pc", Context.MODE_PRIVATE) }
+    if (!Pc.configured || (online == false && !wasOnline)) {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Boutons du PC", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("Associe d'abord ton PC sur la page d'à côté.", color = Color.White.copy(alpha = .6f), fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+        return
+    }
+    val all = remember(pages) { listOf("") + pages }
+    val n = all.size
+    val loops = if (n > 1) 2000 else 1
+    val start = all.indexOf(prefs.getString("page", "") ?: "").coerceAtLeast(0)
+    val vp = androidx.compose.foundation.pager.rememberPagerState(initialPage = loops / 2 * n + start) { loops * n }
+    val cur = vp.currentPage % n
+    var showName by remember { mutableStateOf(false) }
+    LaunchedEffect(vp.settledPage, n) {
+        prefs.edit().putString("page", all[vp.settledPage % n]).apply()
+        if (n > 1) { showName = true; delay(1200); showName = false }
+    }
+    Column(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Boutons", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                if (n > 1) Text(all[cur].ifBlank { "Principal" } + " · ${cur + 1}/$n", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+            }
+            RoundIcon("Modifier les boutons sur le PC", onClick = { scope.launch { if (Pc.openEditor()) toast(ctx, "Éditeur ouvert sur le PC") } }) { PencilIcon(Color.White, 18.dp) }
+        }
+        Reconnecting(online == false)
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            androidx.compose.foundation.pager.VerticalPager(vp, Modifier.fillMaxSize(), pageSpacing = 16.dp, beyondViewportPageCount = 1) { pg ->
+                val name = all[pg % n]
+                val shown = buttons.withIndex().filter { it.value.page == name || (name.isBlank() && it.value.page !in pages && it.value.page.isNotBlank()) }
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    androidx.compose.foundation.lazy.grid.GridCells.Fixed(look.cols + if (landscape) 2 else 0), Modifier.fillMaxSize().padding(end = if (n > 1) 14.dp else 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                    userScrollEnabled = false,
+                ) {
+                    items(shown.size, span = { k -> androidx.compose.foundation.lazy.grid.GridItemSpan(if (shown[k].value.wide) minOf(2, maxLineSpan) else 1) }) { k ->
+                        val (i, bt) = shown[k]
+                        DeckKey(i, bt, look.style, false, states, onHold = if (bt.hasHold) ({ Pc.press(i, hold = true) }) else null) {
+                            if (bt.type == "toggle") { Pc.toggle(bt.target); true }
+                            else { if (bt.isAppKey) Pc.flipApp(i); Pc.press(i) }
+                        }
+                    }
+                    if (shown.isEmpty()) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .06f)).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(if (buttons.isEmpty()) "Aucun bouton pour l'instant" else "Page vide", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Ajoute-les depuis le PC : Island PC › Modifier les boutons.", color = Color.White.copy(alpha = .6f), fontSize = 13.sp)
+                            Pill("Ouvrir l'éditeur sur le PC", Color.White, Color.Black) { scope.launch { Pc.openEditor() } }
+                        }
+                    }
+                }
+            }
+            // which page: a rail on the right, and its name for a moment after a swipe
+            if (n > 1) Column(Modifier.align(Alignment.CenterEnd), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                repeat(n) { i ->
+                    val h by animateFloatAsState(if (i == cur) 18f else 5f, tween(260), label = "dp")
+                    Box(Modifier.size(5.dp, h.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = if (i == cur) .85f else .25f)))
+                }
+            }
+            val nameA by animateFloatAsState(if (showName) 1f else 0f, tween(220), label = "pn")
+            if (nameA > 0f) Text(all[cur].ifBlank { "Principal" }, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center).graphicsLayer { alpha = nameA }.clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xE61A1B1F)).padding(horizontal = 18.dp, vertical = 10.dp))
+        }
     }
 }
 
@@ -2010,7 +2058,7 @@ private fun RoundIcon(label: String, on: Boolean = false, onClick: () -> Unit, c
 }
 
 @Composable
-private fun PcHeader(editing: Boolean, toggleEdit: () -> Unit, openSettings: () -> Unit, openMixer: () -> Unit) {
+private fun PcHeader(editing: Boolean, toggleEdit: () -> Unit, openSettings: () -> Unit, showEdit: Boolean = true, openMixer: () -> Unit) {
     val name by Pc.pcName.collectAsState()
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         DeviceIcon("computer", Green, 22.dp)
@@ -2019,7 +2067,7 @@ private fun PcHeader(editing: Boolean, toggleEdit: () -> Unit, openSettings: () 
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (editing) Pill("Terminé", Color.White, Color.Black, onClick = toggleEdit)
         else {
-            RoundIcon("Modifier les boutons sur le PC", onClick = toggleEdit) { PencilIcon(Color.White, 18.dp) }
+            if (showEdit) RoundIcon("Modifier les boutons sur le PC", onClick = toggleEdit) { PencilIcon(Color.White, 18.dp) }
             RoundIcon("Volume des apps", onClick = openMixer) { SpeakerIcon(Color.White, 20.dp, 2) }
             val sc = rememberCoroutineScope()
             val cx = LocalContext.current
