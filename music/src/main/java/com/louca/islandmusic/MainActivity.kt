@@ -13,6 +13,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.drawText
@@ -189,10 +191,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) return
+        if (hasFocus) applyBars()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyBars()
+    }
+
+    /** Status + navigation bars in portrait (normal phone use); full screen in landscape (desk / StandBy). */
+    private fun applyBars() {
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
-            hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false
+            }
         }
     }
 
@@ -399,8 +415,9 @@ private fun PlayerScreen() {
         val pager = androidx.compose.foundation.pager.rememberPagerState(pageCount = { 3 })
         val goPage by AppUi.goPage.collectAsState()
         LaunchedEffect(goPage) { if (goPage >= 0) { pager.animateScrollToPage(goPage); AppUi.goPage.value = -1 } }
-        androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = if (landscape) 28.dp else 20.dp)) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f)) { page ->
+            Column(Modifier.fillMaxSize().padding(horizontal = if (landscape) 28.dp else 20.dp)) {
                 val openDevices = { devicesOpen = true; Spotify.scope.launch { Spotify.refreshDevices() }; Unit }
                 val extras: @Composable () -> Unit = { DeviceButton(pb?.device, openDevices); GearButton { AppUi.settings.value = true } }
                 when (page) {
@@ -412,6 +429,10 @@ private fun PlayerScreen() {
                     } else if (landscape) Landscape(pb!!, track, cover, accent, extras) else Portrait(pb!!, track, cover, accent, extras)
                 }
             }
+        }
+        Box(Modifier.fillMaxWidth().height(if (landscape) 14.dp else 22.dp), contentAlignment = Alignment.Center) {
+            PageDots(pager.currentPage, 3, Modifier)
+        }
         }
         // the widget needs to see Spotify's session to follow it: ask once, visibly, while it isn't allowed
         var resumedW by remember { mutableIntStateOf(0) }
@@ -429,7 +450,6 @@ private fun PlayerScreen() {
             Spacer(Modifier.width(10.dp))
             Text("Autoriser", color = Green, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
-        PageDots(pager.currentPage, 3, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 2.dp))
         val mixer by Pc.mixerOpen.collectAsState()
         AnimatedVisibility(mixer, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { MixerSheet { Pc.mixerOpen.value = false } }
         AnimatedVisibility(devicesOpen, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
@@ -596,13 +616,49 @@ private fun Cover(b: android.graphics.Bitmap?, playing: Boolean, modifier: Modif
     }
 }
 
+/**
+ * A line that scrolls like a car radio when it's too long, with soft faded edges so the text
+ * slips in and out instead of being cut. Short text just sits still.
+ */
+@Composable
+private fun Marquee(text: String, color: Color, textSize: androidx.compose.ui.unit.TextUnit, weight: FontWeight = FontWeight.Normal, modifier: Modifier = Modifier) {
+    val style = TextStyle(color = color, fontSize = textSize, fontWeight = weight)
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val fade = with(LocalDensity.current) { 18.dp.toPx() }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val textW = remember(text, style) { measurer.measure(text, style, maxLines = 1, softWrap = false).size.width }
+        val overflow = textW > constraints.maxWidth
+        Box(
+            Modifier.fillMaxWidth().clipToBounds()
+                .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    if (overflow) {
+                        val w = size.width
+                        drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            0f to Color.Transparent, fade / w to Color.Black, 1f - fade / w to Color.Black, 1f to Color.Transparent,
+                        ), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+                    }
+                },
+        ) {
+            if (overflow) Text(
+                text, style = style, maxLines = 1, softWrap = false,
+                modifier = Modifier.padding(horizontal = 6.dp).basicMarquee(
+                    iterations = Int.MAX_VALUE, initialDelayMillis = 1800, repeatDelayMillis = 1800,
+                    spacing = androidx.compose.foundation.MarqueeSpacing(48.dp), velocity = 38.dp,
+                ),
+            ) else Text(text, style = style, maxLines = 1)
+        }
+    }
+}
+
 @Composable
 private fun TitleRow(t: Track) {
     val liked by Spotify.liked.collectAsState()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(t.name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.basicMarquee())
-            Text(t.artists.joinToString(", "), color = Color.White.copy(alpha = .62f), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Marquee(t.name, Color.White, 22.sp, FontWeight.Bold)
+            Marquee(t.artists.joinToString(", "), Color.White.copy(alpha = .62f), 16.sp)
         }
         Tap(46.dp, if (liked == true) "Retirer des titres likés" else "Ajouter aux titres likés", { Spotify.toggleLike() }) {
             HeartIcon(liked == true, Color.White.copy(alpha = .6f), Green, 26.dp)
@@ -1586,8 +1642,8 @@ private fun MiniPlayer(pb: Playback?, cover: android.graphics.Bitmap?) {
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(t.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(t.artists.joinToString(", "), color = Color.White.copy(alpha = .55f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Marquee(t.name, Color.White, 15.sp, FontWeight.SemiBold)
+            Marquee(t.artists.joinToString(", "), Color.White.copy(alpha = .55f), 13.sp)
         }
         Tap(48.dp, if (pb.playing) "Pause" else "Lecture", { Spotify.playPause() }) { PlayPauseIcon(pb.playing, Color.White, 26.dp) }
     }
@@ -1820,7 +1876,10 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
                 val bt = buttons[i]
                 DeckKey(i, bt, look.style, editing, states) {
                     if (editing) PcUi.edit.value = i
-                    else scope.launch { if (bt.type == "toggle") Pc.toggle(bt.target) else Pc.press(i) }
+                    else scope.launch {
+                        if (bt.type == "toggle") Pc.toggle(bt.target)
+                        else { if (bt.isAppKey) Pc.flipApp(i); Pc.press(i) }
+                    }
                 }
             }
             if (editing || buttons.isEmpty()) item { AddKey { PcUi.edit.value = -1 } }
@@ -1950,13 +2009,14 @@ private fun autoIcon(b: DeckButton, on: Boolean?): String = when (b.type) {
 }
 
 /** Toggles are "on" when: mic/sound are LIVE, dark mode on, stay-awake on. (The PC reports mic/mute as "muted".) */
-private fun toggleLit(b: DeckButton, states: Map<String, Boolean>): Boolean? {
+private fun toggleLit(b: DeckButton, states: Map<String, Boolean>, index: Int = -1): Boolean? {
+    if (b.isAppKey) return states["app:$index"] ?: false   // lit = the app is open
     if (b.type != "toggle") return null
     val v = states[b.target] ?: return null
     return if (b.target == "mic" || b.target == "mute") !v else v
 }
 
-private fun usesAppIcon(b: DeckButton) = b.icon.isBlank() && (b.type in setOf("app", "command", "close") || (b.type == "url" && b.target.endsWith(":")))
+private fun usesAppIcon(b: DeckButton) = b.icon.isBlank() && (b.type in setOf("app", "launch", "command", "close", "url"))
 
 @Composable
 private fun KeyBadge(index: Int, b: DeckButton, style: String, big: Dp, states: Map<String, Boolean> = emptyMap()) {
@@ -1991,7 +2051,7 @@ private fun DeckKey(index: Int, b: DeckButton, style: String, editing: Boolean, 
     LaunchedEffect(armed) { if (armed) { delay(3000); armed = false } }
     val sc by animateFloatAsState(if (down) .9f else 1f, spring(1f, 900f), label = "dk")
     val glow by animateFloatAsState(if (down) 1f else 0f, tween(160), label = "dg")
-    val lit = toggleLit(b, states)
+    val lit = toggleLit(b, states, index)
     val litF by animateFloatAsState(if (lit == false) 0f else 1f, tween(220), label = "lit")
     val wob by rememberInfiniteTransition(label = "wob").animateFloat(-1.2f, 1.2f, infiniteRepeatable(tween(260), RepeatMode.Reverse), label = "w")
     val col = if (armed) Color(0xFFFF453A) else Color(b.color)
@@ -2057,7 +2117,7 @@ private val KeyColors = listOf(
 ).map { it.toInt() }
 
 private val ActionTypes = listOf(
-    "app" to "Ouvrir une app", "url" to "Ouvrir un lien", "folder" to "Ouvrir un dossier", "keys" to "Raccourci clavier",
+    "app" to "Ouvrir / fermer une app", "url" to "Ouvrir un lien", "folder" to "Ouvrir un dossier", "keys" to "Raccourci clavier",
     "toggle" to "Interrupteur", "media" to "Musique", "text" to "Écrire un texte", "command" to "Commande",
     "close" to "Fermer une app", "screenshot" to "Capture", "lock" to "Verrouiller", "sleep" to "Veille", "power" to "Éteindre…",
 )
@@ -2219,6 +2279,9 @@ private fun ButtonEditor(index: Int, close: () -> Unit) {
                 }
                 OutlinedTextField(b.target, { b = b.copy(target = it) }, singleLine = true, label = { Text("…ou chemin / lien (spotify:, C:\\…)") },
                     shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+                SwitchRow("Rappuyer ferme l'app", "si elle est déjà ouverte, le bouton la ferme (il s'allume quand l'app tourne)", b.closeIfOpen) { b = b.copy(closeIfOpen = it) }
+                if (b.closeIfOpen) OutlinedTextField(b.process, { b = b.copy(process = it.trim()) }, singleLine = true, label = { Text("Programme à surveiller (auto si vide)") },
+                    placeholder = { Text("ex. Discord.exe") }, shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
             }
             "url" -> OutlinedTextField(b.target, { b = b.copy(target = it.trim()) }, singleLine = true, label = { Text("Lien") },
                 placeholder = { Text("https://…") }, shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())

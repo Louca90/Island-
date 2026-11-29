@@ -16,9 +16,16 @@ data class DeckButton(
     val icon: String = "",
     val type: String = "app",
     val target: String = "",
+    /** App keys: pressing again closes the app when it's open. */
+    val closeIfOpen: Boolean = true,
+    /** App keys: exe name(s) to watch, when the app isn't recognised by itself. */
+    val process: String = "",
 ) {
     fun json(): JSONObject = JSONObject().put("label", label).put("color", String.format("#%06X", color and 0xFFFFFF))
-        .put("icon", icon).put("action", JSONObject().put("type", type).put("target", target))
+        .put("icon", icon).put("action", JSONObject().put("type", type).put("target", target).apply {
+            if (type == "app" || type == "launch") { put("toggle", closeIfOpen); if (process.isNotBlank()) put("process", process) }
+        })
+    val isAppKey get() = (type == "app" || type == "launch") && closeIfOpen && "://" !in target
 }
 
 data class AudioApp(val id: String, val name: String, val volume: Int, val muted: Boolean)
@@ -170,7 +177,20 @@ object Pc {
             fails = 0; error.value = ""; online.value = true; wasOnline.value = true
             pcName.value = r.optString("name"); prefs?.edit()?.putString("name", pcName.value)?.apply()
             version.value = r.optString("version"); updateState.value = r.optString("update")
-            r.optJSONObject("states")?.let { j -> if (System.currentTimeMillis() - lastToggle > 2500) states.value = j.keys().asSequence().associateWith { j.getBoolean(it) } }
+            r.optJSONObject("states")?.let { j ->
+                if (System.currentTimeMillis() - lastToggle > 2500) {
+                    val m = HashMap<String, Boolean>()
+                    j.keys().forEach { k ->
+                        val v = j.get(k)
+                        if (v is Boolean) m[k] = v
+                        else if (v is JSONObject) v.keys().forEach { i -> m["app:$i"] = v.optBoolean(i) }  // open apps, per key
+                    }
+                    states.value = m
+                }
+            }
+            // buttons changed on the PC (editor) → reload them
+            val rev = r.optLong("rev")
+            if (rev != 0L && rev != buttonsRev) { buttonsRev = rev; refreshButtons() }
             return
         }
         fails++
@@ -221,6 +241,7 @@ object Pc {
                 it.optString("label"),
                 runCatching { android.graphics.Color.parseColor(it.optString("color")) }.getOrDefault(0xFF333333.toInt()),
                 it.optString("icon"), act.optString("type", "app"), act.optString("target"),
+                act.optBoolean("toggle", true), act.optString("process"),
             )
         }
     }
@@ -243,6 +264,13 @@ object Pc {
     suspend fun update() { req("POST", "/update", JSONObject()) }
 
     @Volatile private var lastToggle = 0L
+    @Volatile private var buttonsRev = 0L
+
+    /** An app key was pressed: show it open/closed at once (the PC confirms on the next heartbeat). */
+    fun flipApp(index: Int) {
+        lastToggle = System.currentTimeMillis()
+        states.value = states.value + ("app:$index" to !(states.value["app:$index"] ?: false))
+    }
 
     /** Flips a toggle at once on screen, then asks the PC. */
     suspend fun toggle(name: String) {

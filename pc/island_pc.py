@@ -220,11 +220,113 @@ def toggle_set(name: str, on=None):
 
 def states():
     out = {}
+    try:  # which app keys are open right now
+        bs = fresh()["buttons"]
+        out["apps"] = {str(i): app_running(b) for i, b in enumerate(bs) if is_app_key(b)}
+    except Exception as e:
+        log(f"apps state: {e}")
     for n in ("mic", "mute", "dark", "awake"):
         v = toggle_get(n)
         if v is not None:
             out[n] = v
     return out
+
+
+# ------------------------------------------------------------------ app keys are toggles: open ⇄ close
+
+_lnk_cache = {}
+
+
+def lnk_target(path: str) -> str:
+    if path not in _lnk_cache:
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                f"(New-Object -ComObject WScript.Shell).CreateShortcut('{path}').TargetPath"],
+                               capture_output=True, timeout=10, creationflags=0x08000000)
+            _lnk_cache[path] = r.stdout.decode("utf-8", "replace").strip()
+        except Exception:
+            _lnk_cache[path] = ""
+    return _lnk_cache[path]
+
+
+def app_processes(b: dict):
+    """Exe names that mean "this key's app is open" (lower-case)."""
+    act = b.get("action") or {}
+    target = (act.get("target") or "").strip()
+    tl = target.lower()
+    out = []
+    if act.get("process"):
+        out += [x.strip() for x in str(act["process"]).split(",") if x.strip()]
+    if tl.endswith(".exe"):
+        out.append(os.path.basename(target))
+    elif tl.endswith(".lnk"):
+        t = lnk_target(target)
+        if t.lower().endswith(".exe"):
+            out.append(os.path.basename(t))
+    elif tl.startswith("shell:appsfolder\\"):
+        aid = target[len("shell:AppsFolder\\"):]
+        if ".exe" in aid.lower():
+            out.append(os.path.basename(aid.replace("/", "\\")))
+        elif "!" in aid:
+            out.append(aid.split("!")[-1] + ".exe")
+    elif target.endswith(":") and "\\" not in target:
+        out.append(target[:-1] + ".exe")
+    lab = (b.get("label") or "").replace(" ", "")
+    if lab:
+        out.append(lab + ".exe")
+    seen = []
+    for x in out:
+        x = x.lower()
+        if x not in seen:
+            seen.append(x)
+    return seen
+
+
+_procs = {"t": 0.0, "names": set()}
+
+
+def running_names():
+    if time.time() - _procs["t"] > 1.0:
+        import psutil
+        names = set()
+        for p in psutil.process_iter(["name"]):
+            n = p.info.get("name")
+            if n:
+                names.add(n.lower())
+        _procs["names"] = names; _procs["t"] = time.time()
+    return _procs["names"]
+
+
+def is_app_key(b: dict):
+    a = b.get("action") or {}
+    t, target = a.get("type"), a.get("target") or ""
+    return t in ("app", "launch") and a.get("toggle", True) is not False and "://" not in target
+
+
+def app_running(b: dict):
+    names = running_names()
+    return any(n in names for n in app_processes(b))
+
+
+def close_app(b: dict):
+    names = [n for n in app_processes(b) if n in running_names()]
+    for n in names:  # politely first (lets the app save), then for real
+        subprocess.run(f'taskkill /IM "{n}" /T', shell=True, capture_output=True, creationflags=0x08000000)
+    time.sleep(2.5)
+    _procs["t"] = 0
+    for n in names:
+        if n in running_names():
+            subprocess.run(f'taskkill /IM "{n}" /T /F', shell=True, capture_output=True, creationflags=0x08000000)
+    _procs["t"] = 0
+
+
+def press_button(b: dict):
+    """A deck key: app keys open the app, or close it when it's already open."""
+    if is_app_key(b) and app_running(b):
+        threading.Thread(target=close_app, args=(b,), daemon=True).start()
+        return
+    run_action(b.get("action") or {})
+    _procs["t"] = 0
 
 
 def run_action(a: dict):
@@ -473,11 +575,34 @@ def shell_icon_png(parsing_name: str, size: int = 96):
     return png
 
 
+def default_browser_exe():
+    """The exe of the default web browser (Brave, Chrome, Edge…)."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice") as k:
+            progid = winreg.QueryValueEx(k, "ProgId")[0]
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, progid + r"\shell\open\command") as k:
+            cmd = winreg.QueryValueEx(k, "")[0]
+        return cmd.split('"')[1] if cmd.startswith('"') else cmd.split(" ")[0]
+    except OSError:
+        return ""
+
+
 def button_icon(b: dict):
-    """Real icon for a deck key: its app, or the installed app whose name matches the key / the link's scheme."""
+    """Real icon for a deck key: its app, the installed app whose name matches the key / the link's scheme,
+    or the web browser for web links."""
     act = b.get("action") or {}
     t, target = act.get("type", ""), act.get("target", "")
     cands = []
+    if t in ("url", "launch", "app") and target.lower().startswith(("http://", "https://")):
+        ex = default_browser_exe()
+        if ex:
+            cands.append(ex)
+    if t in ("app", "launch") and target.lower().endswith(".lnk"):
+        tg = lnk_target(target)
+        if tg:
+            cands.append(tg)
     if t in ("app", "launch", "folder") and target and not target.endswith(":") and "://" not in target:
         cands.append(os.path.expandvars(os.path.expanduser(target)))
     if t in ("app", "launch", "command", "close") or (t == "url" and target.endswith(":")):
@@ -622,6 +747,8 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def _auth(self):
+        if self.client_address[0] in ("127.0.0.1", "::1"):  # the editor on this PC
+            return True
         LAST_SEEN["t"] = time.time(); LAST_SEEN["ip"] = self.client_address[0]
         if self.headers.get("X-Code") != fresh()["code"]:
             self._send(401, {"error": "code"})
@@ -640,7 +767,14 @@ class H(BaseHTTPRequestHandler):
         try:
             if path == "/hello":
                 self._send(200, {"name": socket.gethostname(), "version": VERSION, "latest": UPDATE["latest"],
-                                 "update": UPDATE["state"], "states": states()})
+                                 "update": UPDATE["state"], "states": states(), "rev": int(_conf_mtime * 1000) % 2_000_000_000})
+            elif path in ("/", "/ui"):
+                body = EDITOR_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
             elif path in ("/buttonicon", "/appicon"):
                 if path == "/buttonicon":
                     bs = fresh()["buttons"]; i = int(params.get("id", "-1"))
@@ -681,9 +815,9 @@ class H(BaseHTTPRequestHandler):
         try:
             b = self._body()
             if self.path == "/press":
-                run_action(fresh()["buttons"][int(b["id"])]["action"])
+                press_button(fresh()["buttons"][int(b["id"])])
             elif self.path == "/run":
-                run_action(b.get("action") or {})
+                press_button({"label": b.get("label", ""), "action": b.get("action") or {}})
             elif self.path == "/toggle":
                 self._send(200, {"on": toggle_set(b.get("name", ""), b.get("on"))}); return
             elif self.path == "/buttons":
@@ -785,6 +919,10 @@ def tray_image(size=64):
     return im
 
 
+def open_editor():
+    webbrowser.open(f"http://127.0.0.1:{PORT}/ui")
+
+
 def gui(start_hidden: bool):
     import tkinter as tk
     BG, FG, DIM, GREEN = "#111114", "#FFFFFF", "#8A8A93", "#1ED760"
@@ -837,7 +975,7 @@ def gui(start_hidden: bool):
         tk.Button(row, text=t, command=cmd, bg=bg, fg=fg, activebackground=bg, activeforeground=fg, relief="flat", bd=0,
                   font=("Segoe UI", 10, "bold"), padx=14, pady=8, cursor="hand2").pack(side="left", padx=(0, 8))
 
-    btn("Modifier les boutons", lambda: os.startfile(CONF))
+    btn("Modifier les boutons", open_editor)
     btn("Nouveau code", lambda: new_code())
     btn("Mise à jour", lambda: threading.Thread(target=check_update, daemon=True).start())
     btn("Journal", lambda: os.startfile(LOG) if os.path.exists(LOG) else None)
@@ -858,7 +996,7 @@ def gui(start_hidden: bool):
         import pystray
         menu = pystray.Menu(
             pystray.MenuItem("Ouvrir Island PC", lambda: root.after(0, show), default=True),
-            pystray.MenuItem("Modifier les boutons", lambda: os.startfile(CONF)),
+            pystray.MenuItem("Modifier les boutons", lambda: open_editor()),
             pystray.MenuItem("Lancer au démarrage", lambda: (autostart_set(not autostart_get()), root.after(0, lambda: auto.set(autostart_get()))),
                              checked=lambda _: autostart_get()),
             pystray.MenuItem("Quitter", lambda: (icon.stop(), root.after(0, root.destroy))),
@@ -872,6 +1010,108 @@ def gui(start_hidden: bool):
         root.withdraw()
     root.mainloop()
     os._exit(0)
+
+
+# ------------------------------------------------------------------ the buttons editor (opened on the PC)
+
+EDITOR_HTML = r'''<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Island PC · Boutons</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0d0d10;--card:#17171c;--line:#26262d;--fg:#f4f4f6;--dim:#8b8b95;--green:#1ed760}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 "Segoe UI",system-ui,sans-serif}
+header{display:flex;align-items:center;gap:14px;padding:22px 28px 8px}h1{font-size:26px;margin:0;flex:1}
+.sub{color:var(--dim);padding:0 28px 14px}
+main{display:grid;grid-template-columns:1fr 380px;gap:22px;padding:0 28px 28px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:12px;align-content:start}
+.key{aspect-ratio:1;border-radius:22px;padding:12px;display:flex;flex-direction:column;justify-content:space-between;cursor:pointer;position:relative;border:2px solid transparent;user-select:none}
+.key.sel{border-color:#fff}.key.drag{opacity:.35}.key .lbl{font-weight:600;font-size:13px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.badge{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:18px;overflow:hidden}
+.badge img{width:38px;height:38px;object-fit:contain}
+.add{border:2px dashed #3a3a44;background:none;color:var(--dim);font-size:13px;font-weight:600;display:grid;place-items:center;text-align:center}
+.add b{font-size:30px;font-weight:300;display:block;color:#ccc}
+aside{background:var(--card);border-radius:24px;padding:20px;position:sticky;top:16px;align-self:start;max-height:calc(100vh - 32px);overflow:auto}
+label{display:block;color:var(--dim);font-size:12px;font-weight:700;margin:14px 0 6px;text-transform:uppercase;letter-spacing:.04em}
+input,select{width:100%;background:#0f0f13;border:1px solid var(--line);color:var(--fg);border-radius:12px;padding:10px 12px;font:inherit}
+.row{display:flex;gap:8px;align-items:center}.sw{width:30px;height:30px;border-radius:50%;cursor:pointer;border:3px solid transparent}.sw.on{border-color:#fff}
+button{background:#26262d;color:var(--fg);border:0;border-radius:14px;padding:10px 16px;font:600 14px "Segoe UI",sans-serif;cursor:pointer}
+button.pri{background:var(--green);color:#000}button.del{background:#3a1d1f;color:#ff6b6b}
+.chk{display:flex;gap:10px;align-items:center;margin-top:14px}.chk input{width:auto}
+.modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:5}.modal.on{display:flex}
+.box{background:var(--card);border-radius:24px;width:min(820px,94vw);max-height:86vh;display:flex;flex-direction:column;padding:20px;gap:12px}
+.apps{overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px}
+.app{background:#0f0f13;border-radius:16px;padding:12px 8px;text-align:center;cursor:pointer;font-size:12.5px}
+.app:hover{background:#22222a}.app img{width:40px;height:40px;object-fit:contain;display:block;margin:0 auto 8px}
+.presets{display:flex;flex-wrap:wrap;gap:8px;overflow:auto}.presets h3{width:100%;margin:10px 0 0;font-size:13px;color:var(--dim)}
+.pr{background:#0f0f13;border-radius:12px;padding:8px 12px;cursor:pointer}.pr:hover{background:#22222a}
+.hint{color:var(--dim);font-size:12.5px;margin-top:6px}.saved{color:var(--green);font-size:13px;min-width:90px;text-align:right}
+</style></head><body>
+<header><h1>Boutons du téléphone</h1><span class="saved" id="saved"></span></header>
+<div class="sub">Clique un bouton pour le modifier, glisse-les pour les ranger. Tout s'enregistre tout seul et arrive sur le téléphone en quelques secondes.</div>
+<main><div class="grid" id="grid"></div><aside id="side"><div class="hint">Choisis un bouton à gauche, ou ajoute-en un.</div></aside></main>
+<div class="modal" id="m"><div class="box"><div class="row"><input id="q" placeholder="Rechercher une app…"><button onclick="closeM()">Fermer</button></div><div id="mbody" class="apps"></div></div></div>
+<script>
+const COLORS=["#1ED760","#34C759","#30B0C7","#0A84FF","#5865F2","#BF5AF2","#FF2D55","#FF453A","#FF9F0A","#FFD60A","#8E8E93","#2C2C2E"];
+const TYPES={app:"Ouvrir une app",url:"Ouvrir un lien",folder:"Ouvrir un dossier",keys:"Raccourci clavier",toggle:"Interrupteur",media:"Musique",text:"Écrire un texte",command:"Commande",close:"Fermer une app",screenshot:"Capture",lock:"Verrouiller",sleep:"Veille",power:"Éteindre / redémarrer",launch:"Ouvrir (ancien)"};
+const TARGETS={toggle:[["mic","Micro"],["mute","Son du PC"],["dark","Mode sombre"],["awake","Rester éveillé"]],media:[["playpause","Lecture / pause"],["next","Suivant"],["prev","Précédent"],["volup","Volume +"],["voldown","Volume −"]],power:[["shutdown","Éteindre"],["restart","Redémarrer"],["hibernate","Hiberner"],["logoff","Déconnecter"]]};
+const PRESETS={"Micro & son":[["Micro","#FF453A","toggle","mic"],["Son du PC","#FF9F0A","toggle","mute"],["Lecture / pause","#1ED760","media","playpause"],["Suivant","#1ED760","media","next"],["Volume +","#0A84FF","media","volup"],["Volume −","#0A84FF","media","voldown"]],
+"Enregistrement":[["Enregistrer l'écran","#FF2D55","keys","win+alt+r"],["Clip 30 s","#FF2D55","keys","win+alt+g"],["Capture","#BF5AF2","screenshot",""],["Game Bar","#34C759","keys","win+g"]],
+"Fenêtres":[["Bureau","#30B0C7","keys","win+d"],["Vue des tâches","#30B0C7","keys","win+tab"],["Bureau suivant","#30B0C7","keys","ctrl+win+right"],["Fermer la fenêtre","#FF453A","keys","alt+f4"]],
+"Système":[["Mode sombre","#5865F2","toggle","dark"],["Rester éveillé","#FF9F0A","toggle","awake"],["Verrouiller","#8E8E93","lock",""],["Veille","#2C2C2E","sleep",""],["Gestionnaire des tâches","#34C759","keys","ctrl+shift+esc"],["Paramètres","#8E8E93","url","ms-settings:"],["Téléchargements","#FFD60A","folder","~\\Downloads"],["Éteindre","#FF453A","power","shutdown"],["Redémarrer","#FF9F0A","power","restart"]]};
+let B=[],sel=-1,apps=null,dragI=-1,timer=0;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const lum=h=>{const n=parseInt(h.slice(1),16);return(.299*(n>>16&255)+.587*(n>>8&255)+.114*(n&255))/255};
+const ver=b=>encodeURIComponent((b.label||"")+"|"+JSON.stringify(b.action||{}));
+async function load(){B=(await (await fetch("/buttons")).json()).buttons.map(({label,color,icon,action})=>({label,color,icon,action}));draw()}
+function save(){$("saved").textContent="…";clearTimeout(timer);timer=setTimeout(async()=>{await fetch("/buttons",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({buttons:B})});$("saved").textContent="Enregistré ✓";draw(false)},450)}
+function badge(b,i){const c=b.color||"#333",fg=lum(c)>.6?"#000":"#fff";
+ const letter=b.icon&&!b.icon.startsWith("mi:")?esc(b.icon):esc((b.label||"?")[0].toUpperCase());
+ const img=i>=0?`<img src="/buttonicon?id=${i}&v=${ver(b)}" onerror="this.remove()" style="position:absolute">`:"";
+ return `<div class="badge" style="background:${c};color:${fg};position:relative">${letter}${img}</div>`}
+function draw(side=true){const g=$("grid");g.innerHTML="";
+ B.forEach((b,i)=>{const d=document.createElement("div");d.className="key"+(i==sel?" sel":"");d.draggable=true;
+  d.style.background=(b.color||"#333")+"38";d.innerHTML=badge(b,i)+`<div class="lbl">${esc(b.label)}</div>`;
+  d.onclick=()=>{sel=i;draw()};d.ondragstart=()=>{dragI=i;d.classList.add("drag")};d.ondragend=()=>d.classList.remove("drag");
+  d.ondragover=e=>e.preventDefault();d.ondrop=e=>{e.preventDefault();if(dragI<0||dragI==i)return;const[x]=B.splice(dragI,1);B.splice(i,0,x);sel=i;dragI=-1;save();draw()};
+  g.appendChild(d)});
+ [["＋","Une app","openApps()"],["＋","Un lien","addLink()"],["＋","Une action","openPresets()"]].forEach(([p,t,f])=>{const d=document.createElement("div");d.className="key add";d.innerHTML=`<div><b>${p}</b>${t}</div>`;d.setAttribute("onclick",f);g.appendChild(d)});
+ if(side)drawSide()}
+function drawSide(){const s=$("side");if(sel<0||!B[sel]){s.innerHTML='<div class="hint">Choisis un bouton à gauche, ou ajoute-en un.</div>';return}
+ const b=B[sel],a=b.action||(b.action={type:"app",target:""}),t=a.type;
+ let tgt="";
+ if(TARGETS[t])tgt=`<select onchange="B[sel].action.target=this.value;save()">${TARGETS[t].map(([k,l])=>`<option value="${k}" ${k==a.target?"selected":""}>${l}</option>`).join("")}</select>`;
+ else if(!["screenshot","lock","sleep"].includes(t))tgt=`<input value="${esc(a.target)}" oninput="B[sel].action.target=this.value;save()" placeholder="${{app:"choisis avec le bouton ci-dessous",url:"https://…",folder:"C:\\\\…",keys:"ctrl+shift+s",text:"texte à écrire",command:"commande",close:"Discord.exe"}[t]||""}">`;
+ s.innerHTML=`<div class="row">${badge(b,sel)}<b style="font-size:18px;flex:1">${esc(b.label)||"Sans nom"}</b></div>
+ <label>Nom</label><input value="${esc(b.label)}" oninput="B[sel].label=this.value;save();document.querySelectorAll('.key')[sel].querySelector('.lbl').textContent=this.value">
+ <label>Couleur</label><div class="row" style="flex-wrap:wrap">${COLORS.map(c=>`<div class="sw ${c==b.color?"on":""}" style="background:${c}" onclick="B[sel].color='${c}';save();draw()"></div>`).join("")}<input type="color" value="${b.color||"#333333"}" style="width:44px;padding:2px;height:34px" onchange="B[sel].color=this.value.toUpperCase();save();draw()"></div>
+ <label>Icône</label><input value="${b.icon&&!b.icon.startsWith("mi:")?esc(b.icon):""}" placeholder="vide = l'icône de l'app (automatique), ou un emoji" oninput="B[sel].icon=this.value;save()">
+ <label>Action</label><select onchange="B[sel].action={type:this.value,target:(TARGETS[this.value]||[[""]])[0][0]};save();drawSide()">${Object.entries(TYPES).map(([k,l])=>`<option value="${k}" ${k==t?"selected":""}>${l}</option>`).join("")}</select>
+ ${tgt?`<label>Cible</label>${tgt}`:""}
+ ${t=="app"||t=="launch"?`<div style="margin-top:10px"><button onclick="openApps(true)">Choisir une app du PC</button></div>
+   <div class="chk"><input type="checkbox" id="tg" ${a.toggle===false?"":"checked"} onchange="B[sel].action.toggle=this.checked;save()"><label for="tg" style="margin:0;text-transform:none;font-size:14px;color:var(--fg)">Rappuyer ferme l'app si elle est ouverte</label></div>
+   <label>Processus (avancé)</label><input value="${esc(a.process||"")}" placeholder="auto, ex. Discord.exe" oninput="B[sel].action.process=this.value;save()"><div class="hint">Le nom du programme à surveiller, si l'app n'est pas reconnue toute seule.</div>`:""}
+ <div class="row" style="margin-top:20px"><button class="pri" onclick="test()">Tester</button><button class="del" onclick="del()">Supprimer</button></div>`}
+async function test(){await fetch("/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({label:B[sel].label,action:B[sel].action})})}
+function del(){B.splice(sel,1);sel=-1;save();draw()}
+function addLink(){const u=prompt("Le lien (https://…)");if(!u)return;let n="";try{n=new URL(u).hostname.replace(/^www\./,"").split(".")[0]}catch(e){}
+ n=prompt("Le nom du bouton",n?n[0].toUpperCase()+n.slice(1):"Lien");B.push({label:n||"Lien",color:"#0A84FF",icon:"",action:{type:"url",target:u}});sel=B.length-1;save();draw()}
+let replace=false;
+async function openApps(rep=false){replace=rep;$("m").classList.add("on");$("q").style.display="";$("q").value="";$("q").focus();$("mbody").className="apps";
+ if(!apps){$("mbody").innerHTML='<div class="hint">Chargement des apps…</div>';apps=(await (await fetch("/apps")).json()).apps}listApps()}
+function listApps(){const q=$("q").value.toLowerCase();$("mbody").innerHTML=apps.filter(a=>!q||a.name.toLowerCase().includes(q)).slice(0,300).map((a,i)=>
+ `<div class="app" onclick='pick(${JSON.stringify(a).replace(/'/g,"&#39;")})'><img loading="lazy" src="/appicon?t=${encodeURIComponent(a.target)}" onerror="this.style.visibility='hidden'">${esc(a.name)}</div>`).join("")}
+$("q").oninput=()=>{if($("mbody").className=="apps")listApps()};
+function pick(a){const b={label:a.name.slice(0,30),color:"#2C2C2E",icon:"",action:{type:"app",target:a.target,toggle:true}};
+ if(replace&&sel>=0){B[sel].action={...B[sel].action,type:"app",target:a.target};if(!B[sel].label)B[sel].label=b.label}else{B.push(b);sel=B.length-1}closeM();save();draw()}
+function openPresets(){$("m").classList.add("on");$("q").style.display="none";$("mbody").className="presets";
+ $("mbody").innerHTML=Object.entries(PRESETS).map(([g,l])=>`<h3>${g}</h3>`+l.map(p=>`<div class="pr" onclick='addPreset(${JSON.stringify(p).replace(/'/g,"&#39;")})'>${esc(p[0])}</div>`).join("")).join("")}
+function addPreset([label,color,type,target]){B.push({label,color,icon:"",action:{type,target}});sel=B.length-1;closeM();save();draw()}
+function closeM(){$("m").classList.remove("on")}
+document.onkeydown=e=>{if(e.key=="Escape")closeM()};
+load();
+</script></body></html>
+'''
 
 
 class Server(ThreadingHTTPServer):
