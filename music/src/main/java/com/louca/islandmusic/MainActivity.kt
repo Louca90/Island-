@@ -1303,7 +1303,11 @@ private fun FlipDigit(ch: Char, w: Dp, h: Dp, color: Color) {
 /** The black StandBy panel the faces are drawn on. */
 @Composable
 private fun Panel(modifier: Modifier, content: @Composable BoxScope.() -> Unit) =
-    Box(modifier.clip(RoundedCornerShape(34.dp)).background(Color(0xF2000000)).padding(18.dp), content = content)
+    Box(
+        modifier.clip(RoundedCornerShape(34.dp)).background(Color.White.copy(alpha = .09f))
+            .border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(34.dp)).padding(18.dp),
+        content = content,
+    )
 
 /** Two halves (left/right in landscape, top/bottom in portrait), or one big panel. */
 @Composable
@@ -1775,16 +1779,16 @@ private fun MonthGrid(now: Long, color: Color = Color.White, compact: Boolean = 
 private fun MiniPlayer(pb: Playback?, cover: android.graphics.Bitmap?) {
     val t = pb?.track ?: return
     Row(
-        Modifier.fillMaxWidth().widthIn(max = 460.dp).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = .1f)).padding(10.dp),
+        Modifier.fillMaxWidth().widthIn(max = 560.dp).height(72.dp).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = .1f)).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .08f))) {
+        Box(Modifier.size(50.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .08f))) {
             if (cover != null) Image(cover.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
         Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Marquee(t.name, Color.White, 15.sp, FontWeight.SemiBold)
-            Marquee(t.artists.joinToString(", "), Color.White.copy(alpha = .55f), 13.sp)
+            Marquee(t.artists.joinToString(", "), Color.White.copy(alpha = .6f), 13.sp)
         }
         Tap(48.dp, if (pb.playing) "Pause" else "Lecture", { Spotify.playPause() }) { PlayPauseIcon(pb.playing, Color.White, 26.dp) }
     }
@@ -2043,8 +2047,11 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
             header()
             Reconnecting(online == false)
             StatsRow()
-            WindowsStrip()
-            Spacer(Modifier.weight(1f))
+            // the windows take what's left, so the player below always keeps its full height
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val cardW = ((maxHeight - 54.dp) * 1.6f).coerceIn(90.dp, 200.dp)
+                WindowsStrip(cardW = cardW)
+            }
             MiniPlayer(pb, cover)
         }
         ClaudeFeed(Modifier.weight(1.2f).fillMaxHeight())
@@ -2062,7 +2069,7 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
 
 /** Cards of the open windows, refreshed every few seconds. Tap one: it grows to the whole screen. */
 @Composable
-private fun WindowsStrip(modifier: Modifier = Modifier) {
+private fun WindowsStrip(modifier: Modifier = Modifier, cardW: Dp = 170.dp) {
     val wins by Pc.windows.collectAsState()
     val open by PcUi.window.collectAsState()
     val closing by PcUi.windowClosing.collectAsState()
@@ -2079,7 +2086,7 @@ private fun WindowsStrip(modifier: Modifier = Modifier) {
             items(shown.size, key = { shown[it].id }) { k ->
                 val w = shown[k]
                 val dir = when { selIndex < 0 -> 0f; k < selIndex -> -1f; k > selIndex -> 1f; else -> 0f }
-                WindowCard(w, Modifier.graphicsLayer {
+                WindowCard(w, cardW, Modifier.graphicsLayer {
                     translationX = dir * away * screenW
                     alpha = if (k == selIndex) (if (open != null) 0f else 1f) else 1f - away * .6f
                 })
@@ -2089,13 +2096,13 @@ private fun WindowsStrip(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun WindowCard(w: Pc.PcWindow, modifier: Modifier) {
+private fun WindowCard(w: Pc.PcWindow, cardW: Dp, modifier: Modifier) {
     val shots by Pc.shots.collectAsState()
     val img = shots[w.id]
     var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     LaunchedEffect(w.id) { while (true) { if (Pc.online.value == true && PcUi.window.value == null) Pc.shoot(w.id, 420); delay(3500) } }
     Column(
-        modifier.width(170.dp).onGloballyPositioned { bounds = it.boundsInRoot() }
+        modifier.width(cardW).onGloballyPositioned { bounds = it.boundsInRoot() }
             .clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .07f))
             .clickable(onClickLabel = "Voir ${w.title} en grand") { PcUi.windowClosing.value = false; PcUi.window.value = w to bounds },
     ) {
