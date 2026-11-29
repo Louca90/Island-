@@ -960,11 +960,17 @@ def projects_root():
     r = c.get("projects_dir")
     if r and os.path.isdir(r):
         return r
-    for cand in (os.path.join(os.path.expanduser("~"), "Louca"), os.path.join(os.path.expanduser("~"), "Desktop", "Louca"),
-                 os.path.join(os.path.expanduser("~"), "Documents", "Louca"), "C:\\Louca", "D:\\Louca"):
+    for cand in (os.path.join(os.path.expanduser("~"), "Louca"), "C:\\Louca", "D:\\Louca"):
         if os.path.isdir(cand):
             return cand
-    return os.path.join(os.path.expanduser("~"), "Louca")
+    return os.path.expanduser("~")   # C:\Users\louca: the projects live right there
+
+
+# Windows' own folders in the user folder: not projects
+NOT_PROJECTS = {"appdata", "contacts", "desktop", "documents", "downloads", "favorites", "links", "music", "pictures",
+                "saved games", "searches", "videos", "onedrive", "3d objects", "crossdevice", "islandchats", "ansel",
+                "application data", "cookies", "local settings", "my documents", "nethood", "printhood", "recent",
+                "sendto", "start menu", "templates", "intelgraphicsprofiles", "microsoft", "iCloudDrive".lower()}
 
 
 def project_path(name: str):
@@ -978,7 +984,8 @@ def projects():
     out = []
     if os.path.isdir(root):
         for e in os.scandir(root):
-            if e.is_dir() and not e.name.startswith("."):
+            if e.is_dir() and not e.name.startswith((".", "_")) and e.name.lower() not in NOT_PROJECTS \
+                    and not e.name.lower().startswith("onedrive") and not e.is_symlink():
                 out.append({"name": e.name, "mtime": int(e.stat().st_mtime)})
     # most recently used first: a session in the folder counts as use
     used = {}
