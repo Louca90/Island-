@@ -14,7 +14,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Island Music updates itself: it checks on its own (app opened, widget, Spotify changes — at most every 3 h),
+ * Island Music updates itself: it checks on its own (each time the app opens, and every 20 min from the widget / Spotify changes),
  * downloads the new APK and installs it. The first time Android asks to confirm; after that,
  * since the app installed itself, Android lets it update silently (Android 12+).
  */
@@ -38,13 +38,15 @@ object Updater {
 
     fun canInstall(ctx: Context) = ctx.packageManager.canRequestPackageInstalls()
 
-    suspend fun check(ctx: Context, manual: Boolean = false) = withContext(Dispatchers.IO) {
+    /** [opened]: the app just came on screen — check almost every time (a tiny text file). */
+    suspend fun check(ctx: Context, manual: Boolean = false, opened: Boolean = false) = withContext(Dispatchers.IO) {
         val app = ctx.applicationContext
         if (busy) return@withContext
         if (!manual) {
             if (!prefs(app).getBoolean("auto", true)) return@withContext
             val last = prefs(app).getLong("last", 0)
-            if (System.currentTimeMillis() - last < 3 * 3_600_000L) return@withContext
+            val every = if (opened) 60_000L else 20 * 60_000L   // on opening: 1 min; in the background: 20 min
+            if (System.currentTimeMillis() - last < every) return@withContext
         }
         busy = true
         try {

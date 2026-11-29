@@ -184,7 +184,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         Updater.pendingConfirm?.let { i -> Updater.pendingConfirm = null; runCatching { startActivity(i) } }
-        Spotify.scope.launch { Updater.check(this@MainActivity) }
+        Spotify.scope.launch { Updater.check(this@MainActivity, opened = true) }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -1751,7 +1751,7 @@ private fun SettingsScreen(close: () -> Unit) {
 
         SettingsGroup("Mises à jour", MIcons.Rounded.SystemUpdate) {
             Text("Island Music ${Updater.versionName(ctx)}" + (if (upd.isNotBlank()) " · $upd" else ""), color = Color.White, fontSize = 15.sp)
-            SwitchRow("Mise à jour automatique", "vérifie toute seule (au plus toutes les 3 h) et s'installe", auto) { Updater.setAuto(ctx, it) }
+            SwitchRow("Mise à jour automatique", "vérifie à chaque ouverture et toutes les 20 min, puis s'installe", auto) { Updater.setAuto(ctx, it) }
             if (!canInstall) {
                 Hint("Autorise Island Music à installer des applis, une seule fois : ensuite les mises à jour se font sans rien demander.", warn = true)
                 Pill("Autoriser", Color.White, Color.Black) {
