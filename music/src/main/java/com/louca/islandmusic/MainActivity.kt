@@ -413,6 +413,22 @@ private fun PlayerScreen() {
                 }
             }
         }
+        // the widget needs to see Spotify's session to follow it: ask once, visibly, while it isn't allowed
+        var resumedW by remember { mutableIntStateOf(0) }
+        LifecycleResumeEffect(Unit) { resumedW++; onPauseOrDispose { } }
+        val needAccess = remember(resumedW) {
+            !MediaWatcher.granted(ctx) && android.appwidget.AppWidgetManager.getInstance(ctx)
+                .getAppWidgetIds(android.content.ComponentName(ctx, MusicWidget::class.java)).isNotEmpty()
+        }
+        if (needAccess && pager.currentPage == 0) Row(
+            Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 56.dp, start = 20.dp, end = 20.dp)
+                .clip(RoundedCornerShape(18.dp)).background(Color(0xF21A1B1F)).clickable { MediaWatcher.openSettings(ctx) }.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Pour que le widget suive Spotify tout seul, autorise l'accès aux notifications.", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(10.dp))
+            Text("Autoriser", color = Green, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
         PageDots(pager.currentPage, 3, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 2.dp))
         val mixer by Pc.mixerOpen.collectAsState()
         AnimatedVisibility(mixer, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { MixerSheet { Pc.mixerOpen.value = false } }

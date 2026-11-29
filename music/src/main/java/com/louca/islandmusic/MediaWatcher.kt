@@ -24,9 +24,10 @@ class MediaWatcher : NotificationListenerService() {
     private var lastRun = 0L
 
     private val cb = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) = poke()
-        override fun onPlaybackStateChanged(state: PlaybackState?) = poke()
-        override fun onSessionDestroyed() = poke()
+        // the widget follows the session at once (no network), the app's state refreshes a moment later
+        override fun onMetadataChanged(metadata: MediaMetadata?) { MusicWidget.updateAll(applicationContext); poke() }
+        override fun onPlaybackStateChanged(state: PlaybackState?) { MusicWidget.updateAll(applicationContext); poke() }
+        override fun onSessionDestroyed() { spotify = null; MusicWidget.updateAll(applicationContext); poke() }
     }
 
     private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { list -> attach(list.orEmpty()) }
@@ -39,6 +40,8 @@ class MediaWatcher : NotificationListenerService() {
             val k = MediaSessionToken(c.sessionToken)
             if (k !in watched) { c.registerCallback(cb, main); watched[k] = c }
         }
+        Companion.spotify = spotify.firstOrNull()
+        MusicWidget.updateAll(applicationContext)
         if (spotify.isNotEmpty()) poke()
     }
 
@@ -73,6 +76,7 @@ class MediaWatcher : NotificationListenerService() {
         runCatching { msm?.removeOnActiveSessionsChangedListener(sessions) }
         watched.values.forEach { it.unregisterCallback(cb) }
         watched.clear()
+        spotify = null
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -86,6 +90,8 @@ class MediaWatcher : NotificationListenerService() {
 
     companion object {
         const val SPOTIFY = "com.spotify.music"
+        /** Spotify's own media session on this phone (what the lock screen shows), when there is one. */
+        @Volatile var spotify: MediaController? = null
         fun granted(ctx: Context) = androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
         fun openSettings(ctx: Context) = ctx.startActivity(
             android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)

@@ -57,6 +57,56 @@ object WidgetPrefs {
     }
 }
 
+/** What the widget shows, from Spotify's session on the phone (instant) or from the Web API (fallback). */
+data class NowPlaying(
+    val title: String, val artist: String, val device: String, val playing: Boolean,
+    val pos: Long, val at: Long, val speed: Float, val dur: Long,
+    val cover: Bitmap?, val coverKey: String?, val local: Boolean,
+) {
+    fun position(): Long = if (!playing) pos else (pos + ((android.os.SystemClock.elapsedRealtime() - at) * speed).toLong()).coerceAtMost(if (dur > 0) dur else Long.MAX_VALUE)
+}
+
+object NowSource {
+    private fun localState(c: android.media.session.MediaController): NowPlaying? {
+        val m = c.metadata ?: return null
+        val st = c.playbackState
+        val title = m.getString(android.media.MediaMetadata.METADATA_KEY_TITLE) ?: return null
+        val playing = st?.state == android.media.session.PlaybackState.STATE_PLAYING || st?.state == android.media.session.PlaybackState.STATE_BUFFERING
+        val art = m.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART) ?: m.getBitmap(android.media.MediaMetadata.METADATA_KEY_ART)
+        val remote = c.playbackInfo?.playbackType == android.media.session.MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE
+        val web = Spotify.playback.value
+        val dev = if (web?.track?.name == title) web.device?.name ?: "" else if (remote) "" else "Ce téléphone"
+        return NowPlaying(
+            title, m.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST) ?: "", dev, playing,
+            st?.position ?: 0, st?.lastPositionUpdateTime ?: android.os.SystemClock.elapsedRealtime(), st?.playbackSpeed?.takeIf { it > 0 } ?: 1f,
+            m.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION), art,
+            "local:" + (m.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID) ?: title), true,
+        )
+    }
+
+    private fun webState(): NowPlaying? {
+        val pb = Spotify.playback.value ?: return null
+        val t = pb.track ?: return null
+        return NowPlaying(t.name, t.artists.joinToString(", "), pb.device?.name ?: "", pb.playing, pb.position(),
+            android.os.SystemClock.elapsedRealtime(), 1f, t.durationMs, null, t.thumb, false)
+    }
+
+    /** Phone session first (it's what Spotify really does right now); the Web API only when it plays elsewhere without one. */
+    fun current(): NowPlaying? {
+        val local = MediaWatcher.spotify?.let { runCatching { localState(it) }.getOrNull() }
+        val web = webState()
+        return when {
+            local != null && local.playing -> local
+            web != null && web.playing -> web
+            local != null -> local
+            else -> web
+        }
+    }
+
+    /** Controls go through the same session as the lock screen when there is one. */
+    fun control(): android.media.session.MediaController.TransportControls? = MediaWatcher.spotify?.transportControls
+}
+
 class MusicWidget : AppWidgetProvider() {
 
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
@@ -77,7 +127,8 @@ class MusicWidget : AppWidgetProvider() {
             Spotify.init(ctx)
             val pending = goAsync()
             Spotify.scope.launch {
-                if (Spotify.playback.value == null || ticks++ % 10 == 0) runCatching { Spotify.refresh() }
+                if (MediaWatcher.spotify == null && (Spotify.playback.value == null || ticks % 10 == 0)) runCatching { Spotify.refresh() }
+                ticks++
                 if (ticks % 200 == 0) runCatching { Updater.check(ctx) }
                 updateAll(ctx)
                 pending.finish()
@@ -88,9 +139,11 @@ class MusicWidget : AppWidgetProvider() {
             Spotify.init(ctx)
             val pending = goAsync()
             Spotify.scope.launch {
-                if (Spotify.playback.value == null) runCatching { Spotify.refresh() }
-                val d = Spotify.playback.value?.track?.durationMs ?: 0
-                if (d > 0) Spotify.seek((d * intent.getFloatExtra("frac", 0f)).toLong())
+                val tc = NowSource.control()
+                val np = NowSource.current()
+                val d = np?.dur ?: 0
+                val to = (d * intent.getFloatExtra("frac", 0f)).toLong()
+                if (d > 0) { if (np?.local == true && tc != null) tc.seekTo(to) else Spotify.seek(to) }
                 updateAll(ctx)
                 pending.finish()
             }
@@ -100,17 +153,27 @@ class MusicWidget : AppWidgetProvider() {
             Spotify.init(ctx)
             val pending = goAsync()
             Spotify.scope.launch {
-                if (Spotify.playback.value == null) runCatching { Spotify.refresh() }
-                when (action) {
-                    PREV -> Spotify.prev()
-                    NEXT -> Spotify.next()
-                    // the checkbox already shows what was asked: follow it, never a stale state
-                    else -> Spotify.setPlaying(intent.getBooleanExtra(RemoteViews.EXTRA_CHECKED, Spotify.playback.value?.playing != true))
+                val tc = NowSource.control()
+                // the checkbox already shows what was asked: follow it, never a stale state
+                val want = intent.getBooleanExtra(RemoteViews.EXTRA_CHECKED, NowSource.current()?.playing != true)
+                if (tc != null) {
+                    // same path as the lock-screen controls: instant, and the session tells us the result
+                    when (action) { PREV -> tc.skipToPrevious(); NEXT -> tc.skipToNext(); else -> if (want) tc.play() else tc.pause() }
+                    holdPlaying = if (action == PLAY) want else null; holdUntil = android.os.SystemClock.elapsedRealtime() + 1500
+                    updateAll(ctx)
+                } else {
+                    if (Spotify.playback.value == null) runCatching { Spotify.refresh() }
+                    when (action) {
+                        PREV -> Spotify.prev()
+                        NEXT -> Spotify.next()
+                        else -> Spotify.setPlaying(want)
+                    }
+                    holdPlaying = if (action == PLAY) want else null; holdUntil = android.os.SystemClock.elapsedRealtime() + 2500
+                    updateAll(ctx)
+                    delay(900)
+                    runCatching { Spotify.refresh() }
+                    updateAll(ctx)
                 }
-                updateAll(ctx)       // the new play/pause icon right away
-                delay(900)
-                runCatching { Spotify.refresh() }
-                updateAll(ctx)
                 pending.finish()
             }
             return
@@ -127,6 +190,17 @@ class MusicWidget : AppWidgetProvider() {
         private val SEEK_IDS = intArrayOf(R.id.w_seek0, R.id.w_seek1, R.id.w_seek2, R.id.w_seek3, R.id.w_seek4,
             R.id.w_seek5, R.id.w_seek6, R.id.w_seek7, R.id.w_seek8, R.id.w_seek9)
         private var ticks = 0
+        /** What a play/pause tap asked for, kept briefly so a late state can't flip the icon back. */
+        @Volatile private var holdPlaying: Boolean? = null
+        @Volatile private var holdUntil = 0L
+
+        private fun np(): NowPlaying? {
+            val n = NowSource.current() ?: return null
+            val h = holdPlaying
+            if (h != null && android.os.SystemClock.elapsedRealtime() < holdUntil && n.playing != h) return n.copy(playing = h, pos = n.position(), at = android.os.SystemClock.elapsedRealtime())
+            if (android.os.SystemClock.elapsedRealtime() >= holdUntil) holdPlaying = null
+            return n
+        }
 
         /**
          * Moves the bar along while a song plays: a widget can't animate by itself, so the app
@@ -151,11 +225,15 @@ class MusicWidget : AppWidgetProvider() {
         fun updateAll(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)
             val ids = mgr.getAppWidgetIds(ComponentName(ctx, MusicWidget::class.java))
-            schedule(ctx, Spotify.playback.value?.playing == true, ids.isNotEmpty())
+            val n = np()
+            schedule(ctx, n?.playing == true, ids.isNotEmpty())
             if (ids.isEmpty()) return
             if (WidgetPrefs.style.value == WidgetStyle()) WidgetPrefs.load(ctx)
-            val pb = Spotify.playback.value
-            val url = pb?.track?.thumb
+            if (n?.local == true) {
+                if (n.coverKey != lastCoverUrl && n.cover != null) { lastCoverUrl = n.coverKey; lastCover = Bitmap.createScaledBitmap(n.cover, 200, 200, true) }
+                push(ctx, mgr, ids); return
+            }
+            val url = n?.coverKey
             if (url != lastCoverUrl) {
                 lastCoverUrl = url
                 lastCover = Covers.cached(url)
@@ -169,7 +247,7 @@ class MusicWidget : AppWidgetProvider() {
 
         private fun push(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
             val s = WidgetPrefs.style.value
-            val pb = Spotify.playback.value
+            val n = np()
             val v = RemoteViews(ctx.packageName, R.layout.widget)
             val fg = s.fg
             val dim = (fg and 0x00FFFFFF) or (0x9E shl 24)
@@ -193,16 +271,15 @@ class MusicWidget : AppWidgetProvider() {
             v.setTextColor(R.id.w_artist, dim)
             v.setTextColor(R.id.w_device, dim)
 
-            val t = pb?.track
-            v.setTextViewText(R.id.w_title, t?.name ?: "Island Music")
-            v.setTextViewText(R.id.w_artist, t?.artists?.joinToString(", ") ?: if (Spotify.signedIn.value) "Rien ne joue" else "Touche pour te connecter")
-            v.setTextViewText(R.id.w_device, pb?.device?.name ?: "")
-            v.setProgressBar(R.id.w_progress, 1000, if (t != null && t.durationMs > 0) (pb.position() * 1000 / t.durationMs).toInt() else 0, false)
-            val playing = pb?.playing == true
+            v.setTextViewText(R.id.w_title, n?.title ?: "Island Music")
+            v.setTextViewText(R.id.w_artist, n?.artist ?: if (Spotify.signedIn.value || MediaWatcher.spotify != null) "Rien ne joue" else "Touche pour te connecter")
+            v.setTextViewText(R.id.w_device, n?.device ?: "")
+            v.setProgressBar(R.id.w_progress, 1000, if (n != null && n.dur > 0) (n.position() * 1000 / n.dur).toInt().coerceIn(0, 1000) else 0, false)
+            val playing = n?.playing == true
             // checked = playing: changing it morphs play ⇄ pause like in the app
             v.setCompoundButtonChecked(R.id.w_play, playing)
             v.setContentDescription(R.id.w_play, if (playing) "Pause" else "Lecture")
-            v.setImageViewBitmap(R.id.w_cover, if (lastCover != null && t != null) lastCover else blank)
+            v.setImageViewBitmap(R.id.w_cover, if (lastCover != null && n != null) lastCover else blank)
 
             fun bc(action: String, code: Int) = PendingIntent.getBroadcast(
                 ctx, code, Intent(ctx, MusicWidget::class.java).setAction(action),
