@@ -810,6 +810,10 @@ def claude_exe():
     for p in (os.path.expanduser(r"~\.local\bin\claude.exe"), os.path.join(os.environ.get("APPDATA", ""), "npm", "claude.cmd")):
         if os.path.exists(p):
             return p
+    # the one that comes with the Claude desktop app (newest version)
+    found = glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Claude-Data", "*", "claude-code", "*", "*", "claude.exe"))
+    if found:
+        return max(found, key=os.path.getmtime)
     return None
 
 
