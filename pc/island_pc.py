@@ -389,8 +389,17 @@ _com_thread = None
 
 def _com_worker():
     _com()
+    import gc
+    last_gc = time.time()
     while True:
-        fn, args, box, ev = _com_q.get()
+        try:
+            fn, args, box, ev = _com_q.get(timeout=5)
+        except _queue.Empty:
+            fn = None
+        if time.time() - last_gc > 10:  # cycles (some hold COM objects) are freed here, in the COM thread only
+            gc.collect(); last_gc = time.time()
+        if fn is None:
+            continue
         try:
             box["v"] = fn(*args)
         except Exception as e:
@@ -1402,6 +1411,11 @@ def main():
     except Exception:
         pass
     log(f"start v{VERSION}")
+    # Python's automatic garbage collector could run in any thread and free COM objects there → crash.
+    # It's off; the COM thread collects every 10 s instead (com() starts it).
+    import gc
+    gc.disable()
+    com(lambda: None)
     threading.Thread(target=serve, args=(server,), daemon=True).start()
     threading.Thread(target=discovery_forever, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()
