@@ -984,6 +984,12 @@ def projects():
     out = []
     if os.path.isdir(root):
         for e in os.scandir(root):
+            try:
+                attrs = getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0)
+            except OSError:
+                continue
+            if attrs & (0x2 | 0x4 | 0x400):  # hidden, system, or a junction (Windows' old "Mes documents" links)
+                continue
             if e.is_dir() and not e.name.startswith((".", "_")) and e.name.lower() not in NOT_PROJECTS \
                     and not e.name.lower().startswith("onedrive") and not e.is_symlink():
                 out.append({"name": e.name, "mtime": int(e.stat().st_mtime)})
@@ -1068,10 +1074,22 @@ def _lhm_read():
     return v
 
 
+_cpu = {"v": 0.0, "started": False}
+
+
+def _cpu_loop():
+    import psutil
+    while True:
+        _cpu["v"] = psutil.cpu_percent(interval=1.5)
+
+
 def stats():
     import psutil
+    if not _cpu["started"]:
+        _cpu["started"] = True
+        threading.Thread(target=_cpu_loop, daemon=True).start()
     vm = psutil.virtual_memory()
-    out = {"cpu": psutil.cpu_percent(interval=None), "ram": vm.percent,
+    out = {"cpu": _cpu["v"], "ram": vm.percent,
            "ram_used": round(vm.used / 2**30, 1), "ram_total": round(vm.total / 2**30, 1)}
     l = _lhm_read()
     if l:
