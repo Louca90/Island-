@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Dependencies
-        run: python -m pip install pyinstaller pycaw comtypes psutil pystray pillow
+        run: python -m pip install "pyinstaller>=6.9" pycaw comtypes psutil pystray pillow
       - name: Version
         shell: bash
         run: |

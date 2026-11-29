@@ -706,6 +706,11 @@ def check_update(install=True):
         bat = os.path.join(HERE, "update.cmd")
         with open(bat, "w", encoding="mbcs", errors="replace") as f:
             f.write(f'''@echo off
+set PYINSTALLER_RESET_ENVIRONMENT=1
+set _MEIPASS2=
+set _PYI_APPLICATION_HOME_DIR=
+set _PYI_ARCHIVE_FILE=
+set _PYI_PARENT_PROCESS_LEVEL=
 set n=0
 :retry
 timeout /t 1 /nobreak >nul
@@ -717,7 +722,11 @@ start "" "{exe}" --tray --updated
 del "%~f0"
 ''')
         UPDATE["state"] = "redémarrage…"
-        subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000 | 0x00000008, close_fds=True)
+        # The new exe must unpack itself fresh: without this, PyInstaller makes it reuse this process's
+        # temp folder, which disappears when we exit → "Failed to load Python DLL".
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI", "_MEI"))}
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000 | 0x00000008, close_fds=True, env=env)
         time.sleep(0.3)
         os._exit(0)
     except Exception as e:
