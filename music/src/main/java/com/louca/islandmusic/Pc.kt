@@ -407,6 +407,30 @@ object Pc {
         }
     }
 
+    // ---- windows of the PC (each one can be watched on its own)
+
+    data class PcWindow(val id: Long, val title: String, val exe: String, val minimized: Boolean)
+    val windows = MutableStateFlow<List<PcWindow>>(emptyList())
+    /** Last picture of each window, shared by the cards and the full-screen view. */
+    val shots = MutableStateFlow<Map<Long, android.graphics.Bitmap>>(emptyMap())
+
+    suspend fun refreshWindows() {
+        val a = req("GET", "/windows")?.optJSONArray("windows") ?: return
+        windows.value = (0 until a.length()).map { a.getJSONObject(it) }.map {
+            PcWindow(it.optLong("id"), it.optString("title"), it.optString("exe"), it.optBoolean("min"))
+        }
+    }
+
+    /** A fresh picture of one window, [w] pixels wide at most. */
+    suspend fun shoot(id: Long, w: Int): android.graphics.Bitmap? {
+        val (_, b) = bytes("/window/shot?id=$id&w=$w")
+        val bmp = b?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) } ?: return null
+        val prev = shots.value[id]
+        // keep the sharper one for the cards when the full view just fetched a big one
+        if (prev == null || bmp.width >= prev.width || w < 600) shots.value = shots.value + (id to bmp)
+        return bmp
+    }
+
     // ---- live stats
 
     data class Stats(val cpu: Float, val ram: Float, val ramUsed: Float, val ramTotal: Float,

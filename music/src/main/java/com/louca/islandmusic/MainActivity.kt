@@ -13,6 +13,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import kotlin.math.roundToInt
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.imePadding
@@ -1127,7 +1135,7 @@ private class FaceData(
     val askCal: () -> Unit, val pb: Playback?, val cover: android.graphics.Bitmap?,
 )
 
-private val FaceNames = listOf("Agenda", "Float", "Analogique", "Flip", "Mots", "Journée", "Orbite", "Minimal")
+private val FaceNames = listOf("Calendrier", "Météo", "Ville", "Lignes", "Bulles", "Compte à rebours", "Pixel", "Néon")
 
 private val FaceColors = listOf(0, 0xFFFFFFFF, 0xFFFF3B30, 0xFFFF9F0A, 0xFFFFD60A, 0xFF30D158, 0xFF64D2FF, 0xFF0A84FF, 0xFFBF5AF2, 0xFFFF375F)
     .map { it.toInt() }
@@ -1148,12 +1156,12 @@ private fun ClockPage(pb: Playback?, cover: android.graphics.Bitmap?, accent: Co
     val n = FaceNames.size
     // endless: a huge page count, starting in the middle, so it loops both ways
     val loops = 10_000
-    val vp = androidx.compose.foundation.pager.rememberPagerState(initialPage = loops / 2 * n + prefs.getInt("face2", 0).coerceIn(0, n - 1)) { loops * n }
+    val vp = androidx.compose.foundation.pager.rememberPagerState(initialPage = loops / 2 * n + prefs.getInt("face3", 0).coerceIn(0, n - 1)) { loops * n }
     val cur = vp.currentPage % n
-    var colors by remember { mutableStateOf(List(n) { prefs.getInt("fc2_$it", 0) }) }
+    var colors by remember { mutableStateOf(List(n) { prefs.getInt("fc3_$it", 0) }) }
     var picking by remember { mutableStateOf(false) }
     var showName by remember { mutableStateOf(false) }
-    LaunchedEffect(vp.settledPage) { prefs.edit().putInt("face2", vp.settledPage % n).apply(); showName = true; delay(1400); showName = false }
+    LaunchedEffect(vp.settledPage) { prefs.edit().putInt("face3", vp.settledPage % n).apply(); showName = true; delay(1400); showName = false }
 
     Box(Modifier.fillMaxSize()) {
         androidx.compose.foundation.pager.VerticalPager(vp, Modifier.fillMaxSize(), beyondViewportPageCount = 0, key = { it }) { page ->
@@ -1166,14 +1174,14 @@ private fun ClockPage(pb: Playback?, cover: android.graphics.Bitmap?, accent: Co
                 contentAlignment = Alignment.Center,
             ) {
                 when (i) {
-                    0 -> AgendaFace(d)
-                    1 -> FloatFace(d)
-                    2 -> AnalogFace(d)
-                    3 -> FlipFace(d)
-                    4 -> WordFace(d)
-                    5 -> DayFace(d)
-                    6 -> OrbitFace(d)
-                    else -> MinimalFace(d)
+                    0 -> CalendarFace(d)
+                    1 -> WeatherFace(d)
+                    2 -> CityFace(d)
+                    3 -> LinesFace(d)
+                    4 -> BubbleFace(d)
+                    5 -> CountdownFace(d)
+                    6 -> PixelFace(d)
+                    else -> NeonFace(d)
                 }
             }
         }
@@ -1202,7 +1210,7 @@ private fun ClockPage(pb: Playback?, cover: android.graphics.Bitmap?, accent: Co
                             .border(if (on) 3.dp else 0.dp, Color.White, RoundedCornerShape(16.dp))
                             .clickable(onClickLabel = if (col == 0) "Couleur de la pochette" else "Couleur") {
                                 colors = colors.toMutableList().also { it[cur] = col }
-                                prefs.edit().putInt("fc2_$cur", col).apply()
+                                prefs.edit().putInt("fc3_$cur", col).apply()
                             },
                     )
                 }
@@ -1230,47 +1238,6 @@ private fun hms(t: Long): Hms = cal(t).let { Hms(it.get(java.util.Calendar.HOUR_
 private fun Card(modifier: Modifier, content: @Composable BoxScope.() -> Unit) =
     Box(modifier.clip(RoundedCornerShape(32.dp)).background(Color.White.copy(alpha = .08f)).padding(18.dp), content = content)
 
-// ---- 1. Agenda: StandBy's widget pair — clock card + calendar card
-
-@Composable
-private fun AgendaFace(d: FaceData) {
-    val clock: @Composable (Modifier) -> Unit = { m ->
-        Card(m) {
-            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                AnalogDial(d.now, d.color, Modifier.weight(1f, fill = false).aspectRatio(1f).fillMaxSize(), numerals = false)
-                Spacer(Modifier.height(10.dp))
-                Text(fmt("HH:mm", d.now), color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, style = Num)
-            }
-        }
-    }
-    val calendar: @Composable (Modifier) -> Unit = { m ->
-        Card(m) {
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Column(Modifier.weight(1f)) {
-                        Text(cap(fmt("EEEE", d.now)).uppercase(), color = d.color, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Text(fmt("d", d.now), color = Color.White, fontSize = 44.sp, fontWeight = FontWeight.Light, style = Num, lineHeight = 46.sp)
-                    }
-                    Text(cap(fmt("MMMM", d.now)), color = Color.White.copy(alpha = .6f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                }
-                MonthGrid(d.now, d.color, compact = true)
-                EventList(d, max = if (d.landscape) 2 else 3, Modifier.weight(1f, fill = false))
-            }
-        }
-    }
-    if (d.landscape) Column(Modifier.fillMaxSize().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            clock(Modifier.weight(1f).fillMaxHeight())
-            calendar(Modifier.weight(1f).fillMaxHeight())
-        }
-        MiniPlayer(d.pb, d.cover)
-    } else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        clock(Modifier.fillMaxWidth().weight(.85f))
-        calendar(Modifier.fillMaxWidth().weight(1.15f))
-        MiniPlayer(d.pb, d.cover)
-    }
-}
-
 @Composable
 private fun EventList(d: FaceData, max: Int, modifier: Modifier = Modifier) {
     val list = upcoming(d.events, d.now).take(max)
@@ -1292,87 +1259,6 @@ private fun EventList(d: FaceData, max: Int, modifier: Modifier = Modifier) {
         }
     }
 }
-
-// ---- 2. Float: huge bubbly digits that drift
-
-@Composable
-private fun FloatFace(d: FaceData) {
-    val t = fmt("HHmm", d.now)
-    val phase = (d.now % 12_000L) / 12_000f * 2f * Math.PI.toFloat()
-    val size = if (d.landscape) 190.sp else 150.sp
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        @Composable
-        fun pair(a: Int, b: Int) = Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
-            listOf(a, b).forEach { i ->
-                val bob = kotlin.math.sin(phase + i * 1.3f) * 10f
-                val rot = kotlin.math.sin(phase * .7f + i) * 3f
-                androidx.compose.animation.AnimatedContent(t[i], label = "fl", transitionSpec = {
-                    (androidx.compose.animation.scaleIn(spring(.55f, 300f), .6f) + fadeIn()) togetherWith (androidx.compose.animation.scaleOut(tween(200), 1.3f) + fadeOut(tween(200)))
-                }) { ch ->
-                    Text("$ch", fontSize = size, fontWeight = FontWeight.Black, lineHeight = size, style = Num.copy(
-                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(listOf(lerp(d.color, Color.White, .55f), d.color, lerp(d.color, Color.Black, .25f))),
-                        shadow = androidx.compose.ui.graphics.Shadow(d.color.copy(alpha = .55f), Offset(0f, 12f), 40f),
-                    ), modifier = Modifier.graphicsLayer { translationY = bob * density; rotationZ = rot })
-                }
-            }
-        }
-        if (d.landscape) Row(verticalAlignment = Alignment.CenterVertically) { pair(0, 1); Spacer(Modifier.width(36.dp)); pair(2, 3) }
-        else { pair(0, 1); pair(2, 3) }
-        Text(cap(fmt("EEEE d MMMM", d.now)), color = Color.White.copy(alpha = .7f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-// ---- 4. Analog: a big dial
-
-@Composable
-private fun AnalogDial(now: Long, color: Color, modifier: Modifier, numerals: Boolean = true, minimal: Boolean = false) {
-    val x = hms(now)
-    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    Canvas(modifier) {
-        val r = size.minDimension / 2; val ctr = center
-        fun p(angleDeg: Float, k: Float): Offset {
-            val a = Math.toRadians(angleDeg - 90.0).toFloat()
-            return Offset(ctr.x + r * k * kotlin.math.cos(a), ctr.y + r * k * kotlin.math.sin(a))
-        }
-        if (!minimal) drawCircle(Color.White.copy(alpha = .06f), r)
-        for (i in 0 until 60) {
-            val long = i % 5 == 0
-            if (minimal && !long) continue
-            drawLine(Color.White.copy(alpha = if (long) .85f else .25f), p(i * 6f, if (long) (if (minimal) .8f else .86f) else .9f), p(i * 6f, .95f),
-                if (long) r * .022f else r * .01f, StrokeCap.Round)
-        }
-        if (numerals) for (n in 1..12) {
-            val lay = measurer.measure(n.toString(), TextStyle(color = Color.White, fontSize = (r * .13f / density).sp, fontWeight = FontWeight.SemiBold))
-            val c = p(n * 30f, .7f)
-            drawText(lay, topLeft = Offset(c.x - lay.size.width / 2f, c.y - lay.size.height / 2f))
-        }
-        fun hand(angle: Float, len: Float, w: Float, col: Color) = drawLine(col, p(angle + 180f, .08f), p(angle, len), w, StrokeCap.Round)
-        val h = (x.h % 12) + x.m / 60f
-        hand(h * 30f, .5f, r * .055f, Color.White)
-        hand((x.m + x.s / 60f) * 6f, .76f, r * .038f, Color.White)
-        hand(x.s * 6f, .86f, r * .014f, color)
-        drawCircle(color, r * .035f, ctr)
-        drawCircle(Color.Black, r * .012f, ctr)
-    }
-}
-
-@Composable
-private fun AnalogFace(d: FaceData) {
-    if (d.landscape) Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-        AnalogDial(d.now, d.color, Modifier.fillMaxHeight().aspectRatio(1f))
-        Spacer(Modifier.width(32.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(cap(fmt("EEEE", d.now)), color = d.color, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(fmt("d MMMM", d.now), color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Light)
-            EventList(d, 2)
-        }
-    } else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(22.dp)) {
-        AnalogDial(d.now, d.color, Modifier.fillMaxWidth(.92f).aspectRatio(1f))
-        Text(cap(fmt("EEEE d MMMM", d.now)), color = Color.White.copy(alpha = .8f), fontSize = 20.sp)
-    }
-}
-
-// ---- 5. Flip: real split-flap cards
 
 @Composable
 private fun FlipDigit(ch: Char, w: Dp, h: Dp, color: Color) {
@@ -1412,188 +1298,437 @@ private fun FlipDigit(ch: Char, w: Dp, h: Dp, color: Color) {
     }
 }
 
+// ---- StandBy faces (landscape: two panels side by side; portrait: stacked)
+
+/** The black StandBy panel the faces are drawn on. */
 @Composable
-private fun FlipFace(d: FaceData) {
-    val t = fmt("HHmmss", d.now)
-    val big = if (d.landscape) 150.dp else 120.dp
-    val w = big * .72f
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FlipDigit(t[0], w, big, d.color); FlipDigit(t[1], w, big, d.color)
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { repeat(2) { Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(Color.White.copy(alpha = .5f))) } }
-            FlipDigit(t[2], w, big, d.color); FlipDigit(t[3], w, big, d.color)
-            if (d.landscape) { Spacer(Modifier.width(6.dp)); FlipDigit(t[4], w * .5f, big * .5f, Color.White.copy(alpha = .7f)); FlipDigit(t[5], w * .5f, big * .5f, Color.White.copy(alpha = .7f)) }
-        }
-        Text(cap(fmt("EEEE d MMMM", d.now)), color = Color.White.copy(alpha = .7f), fontSize = 19.sp)
+private fun Panel(modifier: Modifier, content: @Composable BoxScope.() -> Unit) =
+    Box(modifier.clip(RoundedCornerShape(34.dp)).background(Color(0xF2000000)).padding(18.dp), content = content)
+
+/** Two halves (left/right in landscape, top/bottom in portrait), or one big panel. */
+@Composable
+private fun Split(d: FaceData, first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {
+    if (d.landscape) Row(Modifier.fillMaxSize().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        first(Modifier.weight(1f).fillMaxHeight()); second(Modifier.weight(1f).fillMaxHeight())
+    } else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        first(Modifier.weight(1f).fillMaxWidth()); second(Modifier.weight(1f).fillMaxWidth())
     }
 }
 
-// ---- 6. Words: the time written in French, letters light up
+private val Orange = Color(0xFFFF9F0A)
 
-private val WordGrid = listOf("ILNESTODEUX", "QUATRETROIS", "NEUFUNESEPT", "HUITSIXCINQ", "MIDIXMINUIT", "ONZERHEURES", "MOINSOLEDIX", "ETRQUARTPMD", "VINGT-CINQU", "ETSDEMIEPAM")
+/**
+ * The StandBy dial: bold numerals, minute ticks, white hands with a dark core, an orange seconds hand
+ * that sweeps. [label] / [sub] sit inside the dial (a city, an offset, the day…).
+ */
+@Composable
+private fun StandbyDial(now: Long, seconds: Color, modifier: Modifier, label: String = "", sub: String = "", numerals: Boolean = true) {
+    val x = hms(now)
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    Canvas(modifier) {
+        val r = size.minDimension / 2; val c = center
+        fun p(deg: Float, k: Float) = Math.toRadians(deg - 90.0).let { Offset(c.x + r * k * kotlin.math.cos(it).toFloat(), c.y + r * k * kotlin.math.sin(it).toFloat()) }
+        for (i in 0 until 60) {
+            val five = i % 5 == 0
+            drawLine(Color.White.copy(alpha = if (five) .9f else .35f), p(i * 6f, if (five) .9f else .93f), p(i * 6f, .98f), r * (if (five) .018f else .01f), StrokeCap.Round)
+        }
+        if (numerals) for (n in 1..12) {
+            val lay = measurer.measure(n.toString(), TextStyle(color = Color.White, fontSize = (r * .17f / density).sp, fontWeight = FontWeight.Bold))
+            val q = p(n * 30f, .74f)
+            drawText(lay, topLeft = Offset(q.x - lay.size.width / 2f, q.y - lay.size.height / 2f))
+        }
+        if (label.isNotBlank()) {
+            val lay = measurer.measure(label, TextStyle(color = Color.White.copy(alpha = .55f), fontSize = (r * .13f / density).sp, fontWeight = FontWeight.SemiBold))
+            drawText(lay, topLeft = Offset(c.x - lay.size.width / 2f, c.y - r * .42f))
+        }
+        if (sub.isNotBlank()) {
+            val lay = measurer.measure(sub, TextStyle(color = Color.White.copy(alpha = .55f), fontSize = (r * .13f / density).sp, fontWeight = FontWeight.SemiBold))
+            drawText(lay, topLeft = Offset(c.x - lay.size.width / 2f, c.y + r * .28f))
+        }
+        fun hand(deg: Float, len: Float, w: Float) {
+            drawLine(Color.White, p(deg, 0f), p(deg, .2f), w * .45f, StrokeCap.Round)
+            drawLine(Color.White, p(deg, .2f), p(deg, len), w, StrokeCap.Round)
+        }
+        hand(((x.h % 12) + x.m / 60f) * 30f, .52f, r * .065f)
+        hand((x.m + x.s / 60f) * 6f, .82f, r * .065f)
+        drawLine(seconds, p(x.s * 6f + 180f, .14f), p(x.s * 6f, .9f), r * .016f, StrokeCap.Round)
+        drawCircle(seconds, r * .045f, c)
+        drawCircle(Color.Black, r * .02f, c)
+    }
+}
 
-private fun wordCells(h24: Int, m: Int): Set<Pair<Int, Int>> {
-    val on = HashSet<Pair<Int, Int>>()
-    fun w(r: Int, c: Int, len: Int) { for (i in c until c + len) on += r to i }
-    val m5 = m / 5 * 5
-    val h = (if (m5 > 30) h24 + 1 else h24) % 24
-    w(0, 0, 2); w(0, 3, 3)                                             // IL EST
-    when (h) {
-        0 -> w(4, 5, 6); 12 -> w(4, 0, 4)                              // MINUIT / MIDI
-        else -> when (h % 12) {
-            1 -> w(2, 4, 3); 2 -> w(0, 7, 4); 3 -> w(1, 6, 5); 4 -> w(1, 0, 6); 5 -> w(3, 7, 4); 6 -> w(3, 4, 3)
-            7 -> w(2, 7, 4); 8 -> w(3, 0, 4); 9 -> w(2, 0, 4); 10 -> w(4, 2, 3); 11 -> w(5, 0, 4)
+// 1 · Calendar: the dial + this month (StandBy's classic pair)
+@Composable
+private fun CalendarFace(d: FaceData) = Split(d,
+    { m -> Panel(m) { StandbyDial(d.now, Orange, Modifier.fillMaxSize()) } },
+    { m -> Panel(m) {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+            Text(fmt("MMMM", d.now).uppercase(), color = Color(0xFFFF3B30), fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Spacer(Modifier.height(8.dp))
+            StandbyMonth(d.now, Color(0xFFFF3B30))
+        }
+    } })
+
+@Composable
+private fun StandbyMonth(now: Long, today: Color) {
+    val c = java.util.Calendar.getInstance(fr).apply { timeInMillis = now }
+    val td = c.get(java.util.Calendar.DAY_OF_MONTH)
+    c.set(java.util.Calendar.DAY_OF_MONTH, 1)
+    val lead = (c.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
+    val days = c.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+    val rows = (lead + days + 6) / 7
+    val pulse by rememberInfiniteTransition(label = "tdp").animateFloat(1f, 1.08f, infiniteRepeatable(tween(1400), RepeatMode.Reverse), label = "tdps")
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row { listOf("L", "M", "M", "J", "V", "S", "D").forEach { Text(it, color = Color.White.copy(alpha = .45f), fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center) } }
+        for (row in 0 until rows) Row {
+            for (col in 0 until 7) {
+                val dd = row * 7 + col - lead + 1
+                Box(Modifier.weight(1f).height(30.dp), contentAlignment = Alignment.Center) {
+                    if (dd in 1..days) {
+                        if (dd == td) Box(Modifier.size(30.dp).graphicsLayer { scaleX = pulse; scaleY = pulse }.clip(RoundedCornerShape(15.dp)).background(today))
+                        Text("$dd", color = if (dd < td) Color.White.copy(alpha = .4f) else Color.White, fontSize = 15.sp,
+                            fontWeight = if (dd == td) FontWeight.Bold else FontWeight.SemiBold, style = Num)
+                    }
+                }
+            }
         }
     }
-    if (h != 0 && h != 12) { if (h % 12 == 1) w(5, 5, 5) else w(5, 5, 6) }   // HEURE / HEURES
-    when (m5) {
-        5 -> w(8, 6, 4); 10 -> w(6, 8, 3); 15 -> { w(7, 0, 2); w(7, 3, 5) }; 20 -> w(8, 0, 5); 25 -> w(8, 0, 10)
-        30 -> { w(9, 0, 2); w(9, 3, 5) }; 35 -> { w(6, 0, 5); w(8, 0, 10) }; 40 -> { w(6, 0, 5); w(8, 0, 5) }
-        45 -> { w(6, 0, 5); w(6, 6, 2); w(7, 3, 5) }; 50 -> { w(6, 0, 5); w(6, 8, 3) }; 55 -> { w(6, 0, 5); w(8, 6, 4) }
+}
+
+// 2 · Weather: the dial + the sky outside (Open-Meteo, no account)
+private object Weather {
+    data class Now(val city: String, val temp: Int, val code: Int, val hi: Int, val lo: Int, val day: Boolean)
+    val now = kotlinx.coroutines.flow.MutableStateFlow<Now?>(null)
+    @Volatile private var at = 0L
+
+    suspend fun refresh(ctx: Context) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (System.currentTimeMillis() - at < 20 * 60_000L && now.value != null) return@withContext
+        if (ctx.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) return@withContext
+        runCatching {
+            val lm = ctx.getSystemService(android.location.LocationManager::class.java)
+            val loc = lm.getProviders(true).mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time } ?: return@runCatching
+            val url = "https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}" +
+                "&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1"
+            val j = org.json.JSONObject(java.net.URL(url).readText())
+            val cur = j.getJSONObject("current"); val dl = j.getJSONObject("daily")
+            @Suppress("DEPRECATION")
+            val city = runCatching { android.location.Geocoder(ctx, fr).getFromLocation(loc.latitude, loc.longitude, 1)?.firstOrNull()?.locality }.getOrNull() ?: ""
+            now.value = Now(city, cur.getDouble("temperature_2m").roundToInt(), cur.getInt("weather_code"),
+                dl.getJSONArray("temperature_2m_max").getDouble(0).roundToInt(), dl.getJSONArray("temperature_2m_min").getDouble(0).roundToInt(), cur.optInt("is_day", 1) == 1)
+            at = System.currentTimeMillis()
+        }
     }
-    return on
+
+    fun words(code: Int) = when (code) {
+        0 -> "Ciel dégagé"; 1, 2 -> "Éclaircies"; 3 -> "Couvert"; 45, 48 -> "Brouillard"
+        in 51..57 -> "Bruine"; in 61..67, in 80..82 -> "Pluie"; in 71..77, 85, 86 -> "Neige"; in 95..99 -> "Orage"; else -> "—"
+    }
+}
+
+/** A little animated sky: the sun turns, clouds drift, rain and snow fall. */
+@Composable
+private fun SkyIcon(code: Int, day: Boolean, modifier: Modifier) {
+    val t by rememberInfiniteTransition(label = "sky").animateFloat(0f, 1f, infiniteRepeatable(tween(6000, easing = LinearEasing)), label = "skyt")
+    Canvas(modifier) {
+        val w = size.width; val h = size.height; val u = minOf(w, h)
+        val sunny = code <= 2; val cloudy = code >= 1; val wet = code in 51..67 || code in 80..82 || code >= 95; val snow = code in 71..77 || code == 85 || code == 86
+        if (sunny) {
+            val c = Offset(w * .4f, h * .38f)
+            if (day) {
+                rotate(t * 360f, c) { for (i in 0 until 8) { val a = Math.toRadians(i * 45.0); drawLine(Color(0xFFFFD60A), c + Offset((u * .26f * kotlin.math.cos(a)).toFloat(), (u * .26f * kotlin.math.sin(a)).toFloat()), c + Offset((u * .36f * kotlin.math.cos(a)).toFloat(), (u * .36f * kotlin.math.sin(a)).toFloat()), u * .05f, StrokeCap.Round) } }
+                drawCircle(Color(0xFFFFD60A), u * .19f, c)
+            } else {
+                drawCircle(Color(0xFFE5E5EA), u * .2f, c)
+                drawCircle(Color.Black, u * .17f, c + Offset(u * .09f, -u * .06f))
+            }
+        }
+        if (cloudy) {
+            val dx = kotlin.math.sin(t * 2 * Math.PI).toFloat() * u * .05f
+            val base = Offset(w * .55f + dx, h * .58f)
+            val col = Color.White.copy(alpha = .92f)
+            drawCircle(col, u * .17f, base + Offset(-u * .18f, u * .02f)); drawCircle(col, u * .23f, base); drawCircle(col, u * .15f, base + Offset(u * .2f, u * .05f))
+            drawRoundRect(col, Offset(base.x - u * .33f, base.y), Size(u * .66f, u * .17f), androidx.compose.ui.geometry.CornerRadius(u * .09f))
+        }
+        if (wet || snow) for (i in 0 until 6) {
+            val ph = (t * (if (snow) 1.5f else 4f) + i / 6f) % 1f
+            val x0 = w * (.3f + i * .08f); val y0 = h * (.75f + ph * .25f)
+            if (snow) drawCircle(Color.White.copy(alpha = 1f - ph), u * .025f, Offset(x0, y0))
+            else drawLine(Color(0xFF64D2FF).copy(alpha = 1f - ph), Offset(x0, y0), Offset(x0 - u * .03f, y0 + u * .07f), u * .025f, StrokeCap.Round)
+        }
+    }
 }
 
 @Composable
-private fun WordFace(d: FaceData) {
+private fun WeatherFace(d: FaceData) {
+    val ctx = LocalContext.current
+    val wx by Weather.now.collectAsState()
+    var granted by remember { mutableStateOf(ctx.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted = it }
+    LaunchedEffect(granted) { while (granted) { Weather.refresh(ctx); delay(10 * 60_000L) } }
+    Split(d,
+        { m -> Panel(m) { StandbyDial(d.now, Orange, Modifier.fillMaxSize()) } },
+        { m -> Panel(m) {
+            val w = wx
+            if (!granted) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                SkyIcon(1, true, Modifier.size(90.dp))
+                Pill("Afficher la météo", Color.White, Color.Black) { ask.launch(android.Manifest.permission.ACCESS_COARSE_LOCATION) }
+            } else if (w == null) Box(Modifier.align(Alignment.Center)) { LoadingDots() }
+            else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+                Text(w.city.ifBlank { "Ici" }, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("${w.temp}°", color = Color.White, fontSize = 64.sp, fontWeight = FontWeight.Medium, style = Num, lineHeight = 66.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SkyIcon(w.code, w.day, Modifier.size(34.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(Weather.words(w.code), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Text("Max ${w.hi}° · Min ${w.lo}°", color = Color.White.copy(alpha = .6f), fontSize = 15.sp)
+            }
+        } })
+}
+
+// 3 · City + PC: the dial with the place inside, and the PC's load drawn like a stock chart
+@Composable
+private fun CityFace(d: FaceData) {
+    val wx by Weather.now.collectAsState()
+    val st by Pc.stats.collectAsState()
+    val hist = remember { mutableStateListOf<Float>() }
+    LaunchedEffect(Unit) { while (true) { if (Pc.online.value == true) Pc.refreshStats(); Pc.stats.value?.let { hist.add(it.cpu); if (hist.size > 60) hist.removeAt(0) }; delay(2000) } }
+    val city = (wx?.city ?: "").take(3).uppercase().ifBlank { fmt("EEE", d.now).uppercase().take(3) }
+    Split(d,
+        { m -> Panel(m) { StandbyDial(d.now, Orange, Modifier.fillMaxSize(), label = city, sub = fmt("d", d.now)) } },
+        { m -> Panel(m) {
+            val s = st
+            val up = (hist.lastOrNull() ?: 0f) <= (hist.firstOrNull() ?: 0f)
+            val green = Color(0xFF30D158); val red = Color(0xFFFF453A)
+            Column(Modifier.fillMaxSize()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (up) "▲" else "▼", color = if (up) green else red, fontSize = 16.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("CPU", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(s?.cpuTemp?.let { "${it.toInt()}°" } ?: "", color = if (up) green else red, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Text(Pc.pcName.collectAsState().value.ifBlank { "PC" }, color = Color.White.copy(alpha = .5f), fontSize = 15.sp)
+                Canvas(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp)) {
+                    if (hist.size < 2) return@Canvas
+                    val w = size.width; val h = size.height
+                    val pts = hist.mapIndexed { i, v -> Offset(w * i / 59f, h * (1f - v / 100f)) }
+                    val line = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) } }
+                    val area = Path().apply { addPath(line); lineTo(pts.last().x, h); lineTo(pts[0].x, h); close() }
+                    val col = if (up) green else red
+                    drawPath(area, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(col.copy(alpha = .45f), Color.Transparent)))
+                    drawLine(Color.White.copy(alpha = .25f), Offset(0f, pts[0].y), Offset(w, pts[0].y), 2f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8f, 8f)))
+                    drawPath(line, col, style = Stroke(4f, join = StrokeJoin.Round))
+                }
+                Text(s?.let { "${it.cpu.toInt()} %" } ?: "—", color = Color.White, fontSize = 52.sp, fontWeight = FontWeight.Light, style = Num,
+                    modifier = Modifier.align(Alignment.End))
+            }
+        } })
+}
+
+// 4 · Lines: one big dial, long lines from the middle to the edges, the day in red
+@Composable
+private fun LinesFace(d: FaceData) = Panel(Modifier.fillMaxSize()) {
     val x = hms(d.now)
-    val lit = remember(x.h, x.m / 5) { wordCells(x.h, x.m) }
-    val cell = if (d.landscape) 26.dp else 30.dp
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box {
-            Column {
-                WordGrid.forEachIndexed { r, row ->
-                    Row {
-                        row.forEachIndexed { c, ch ->
-                            val on = (r to c) in lit
-                            val a by animateFloatAsState(if (on) 1f else 0f, tween(700), label = "wd")
-                            Box(Modifier.size(cell), contentAlignment = Alignment.Center) {
-                                Text("$ch", fontSize = (cell.value * .62f).sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                                    color = lerp(Color.White.copy(alpha = .14f), d.color, a),
-                                    style = TextStyle(shadow = androidx.compose.ui.graphics.Shadow(d.color.copy(alpha = .8f * a), Offset.Zero, 18f * a)))
-                            }
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val col = d.color
+    Canvas(Modifier.fillMaxSize()) {
+        val c = center; val w = size.width; val h = size.height
+        val r = minOf(w, h) / 2
+        fun edge(deg: Float): Offset {  // where a ray from the centre leaves the panel
+            val a = Math.toRadians(deg - 90.0); val dx = kotlin.math.cos(a).toFloat(); val dy = kotlin.math.sin(a).toFloat()
+            val k = minOf(if (dx != 0f) (w / 2) / kotlin.math.abs(dx) else Float.MAX_VALUE, if (dy != 0f) (h / 2) / kotlin.math.abs(dy) else Float.MAX_VALUE)
+            return Offset(c.x + dx * k, c.y + dy * k)
+        }
+        for (i in 0 until 60) {
+            val e = edge(i * 6f)
+            val five = i % 5 == 0
+            val start = c + (e - c) * (if (five) .55f else .9f)
+            if (i % 15 != 0) drawLine(Color.White.copy(alpha = if (five) .55f else .25f), start, e, if (five) 3f else 2f, StrokeCap.Round)
+        }
+        for ((n, deg) in listOf(12 to 0f, 3 to 90f, 6 to 180f, 9 to 270f)) {
+            val e = edge(deg); val q = c + (e - c) * .72f
+            val lay = measurer.measure("$n", TextStyle(color = Color.White, fontSize = (r * .2f / density).sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp))
+            drawText(lay, topLeft = Offset(q.x - lay.size.width / 2f, q.y - lay.size.height / 2f))
+        }
+        val day = measurer.measure(androidx.compose.ui.text.buildAnnotatedString {
+            withStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFFFF3B30))) { append(fmt("EEE", d.now).uppercase().trimEnd('.')) }
+            append(" " + fmt("d", d.now))
+        }, TextStyle(color = Color.White, fontSize = (r * .11f / density).sp, fontWeight = FontWeight.SemiBold))
+        drawText(day, topLeft = Offset(c.x + r * .42f, c.y - day.size.height / 2f))
+        fun hand(deg: Float, len: Float, wd: Float) {
+            val a = Math.toRadians(deg - 90.0); val dir = Offset(kotlin.math.cos(a).toFloat(), kotlin.math.sin(a).toFloat())
+            drawLine(Color.White, c, c + dir * (r * .18f), wd * .45f, StrokeCap.Round)
+            drawLine(Color.White, c + dir * (r * .18f), c + dir * (r * len), wd, StrokeCap.Round)
+        }
+        hand(((x.h % 12) + x.m / 60f) * 30f, .5f, r * .055f)
+        hand((x.m + x.s / 60f) * 6f, .85f, r * .055f)
+        val a = Math.toRadians(x.s * 6.0 - 90); val dir = Offset(kotlin.math.cos(a).toFloat(), kotlin.math.sin(a).toFloat())
+        drawLine(col, c - dir * (r * .15f), c + dir * (r * .92f), r * .014f, StrokeCap.Round)
+        drawCircle(col, r * .035f, c); drawCircle(Color.Black, r * .015f, c)
+    }
+}
+
+// 5 · Bubbles: fat rounded digits that overlap like see-through stickers
+@Composable
+private fun BubbleFace(d: FaceData) = Panel(Modifier.fillMaxSize()) {
+    val t = fmt("HHmm", d.now)
+    val light = lerp(d.color, Color.White, .25f)
+    val deep = lerp(d.color, Color.Black, .35f)
+    val size = if (d.landscape) 190.sp else 130.sp
+    val breathe by rememberInfiniteTransition(label = "br").animateFloat(.92f, 1f, infiniteRepeatable(tween(1000), RepeatMode.Reverse), label = "brs")
+    @Composable
+    fun digit(i: Int, col: Color) = androidx.compose.animation.AnimatedContent(t[i], label = "bd", transitionSpec = {
+        (androidx.compose.animation.scaleIn(spring(.5f, 320f), .4f) + fadeIn()) togetherWith (androidx.compose.animation.scaleOut(tween(180), 1.4f) + fadeOut(tween(180)))
+    }) { ch ->
+        Text("$ch", color = col.copy(alpha = .88f), fontSize = size, fontWeight = FontWeight.Black, lineHeight = size, style = Num.copy(letterSpacing = 0.sp))
+    }
+    val row: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy((-28).dp)) {
+            digit(0, light); digit(1, deep)
+            Column(Modifier.padding(horizontal = 10.dp).zIndex(2f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                repeat(2) { Box(Modifier.size(if (d.landscape) 34.dp else 24.dp).graphicsLayer { scaleX = breathe; scaleY = breathe; alpha = .75f }.clip(RoundedCornerShape(50)).background(Color(0xFFD1D1D6))) }
+            }
+            digit(2, deep); digit(3, light)
+        }
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { row() }
+}
+
+// 6 · Countdown: giant gradient numerals around the hands + a flip counter to the next big day
+@Composable
+private fun CountdownFace(d: FaceData) {
+    val next = d.events.firstOrNull { !it.allDay && it.start > d.now } ?: d.events.firstOrNull { it.start > d.now }
+    val xmas = java.util.Calendar.getInstance(fr).apply {
+        timeInMillis = d.now; set(java.util.Calendar.MONTH, 11); set(java.util.Calendar.DAY_OF_MONTH, 25); set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+        if (timeInMillis < d.now) add(java.util.Calendar.YEAR, 1)
+    }.timeInMillis
+    val (title, target) = if (next != null && next.start - d.now < 3 * 86_400_000L) next.title to next.start else "Noël" to xmas
+    val left = (target - d.now).coerceAtLeast(0)
+    val days = left / 86_400_000L
+    val (num, unit) = if (days >= 1) "%02d".format(minOf(days, 99)) to "jours" else "%02d".format(left / 3_600_000L) to "heures"
+    Split(d,
+        { m -> Panel(m) {
+            val x = hms(d.now)
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val g = androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF64D2FF), lerp(d.color, Color.White, .5f)))
+                val big = if (d.landscape) 92.sp else 80.sp
+                Box(Modifier.fillMaxSize()) {
+                    Text("12", style = TextStyle(brush = g, fontSize = big, fontWeight = FontWeight.Black), modifier = Modifier.align(Alignment.TopCenter))
+                    Text("9", style = TextStyle(brush = g, fontSize = big, fontWeight = FontWeight.Black), modifier = Modifier.align(Alignment.CenterStart))
+                    Text("3", style = TextStyle(brush = g, fontSize = big, fontWeight = FontWeight.Black), modifier = Modifier.align(Alignment.CenterEnd))
+                    Text("6", style = TextStyle(brush = g, fontSize = big, fontWeight = FontWeight.Black), modifier = Modifier.align(Alignment.BottomCenter))
+                }
+                Canvas(Modifier.fillMaxSize()) {
+                    val r = size.minDimension / 2; val c = center
+                    fun hand(deg: Float, len: Float, w: Float, col: Color) { val a = Math.toRadians(deg - 90.0); drawLine(col, c, c + Offset((kotlin.math.cos(a) * r * len).toFloat(), (kotlin.math.sin(a) * r * len).toFloat()), w, StrokeCap.Round) }
+                    hand(((x.h % 12) + x.m / 60f) * 30f, .45f, r * .045f, Color.White)
+                    hand((x.m + x.s / 60f) * 6f, .75f, r * .035f, Color.White)
+                    hand(x.s * 6f, .8f, r * .015f, Color.White.copy(alpha = .8f))
+                    drawCircle(Color.Black, r * .05f, c); drawCircle(Color.White, r * .05f, c, style = Stroke(r * .02f))
+                }
+                Text(fmt("HH:mm:ss", d.now), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, style = Num,
+                    modifier = Modifier.align(Alignment.Center).offset(x = 40.dp, y = 34.dp))
+            }
+        } },
+        { m -> Panel(m) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("$title dans", color = Color.White.copy(alpha = .7f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val h = if (d.landscape) 120.dp else 100.dp
+                    FlipDigit(num[0], h * .72f, h, Color.White); FlipDigit(num[1], h * .72f, h, Color.White)
+                    Text(unit, color = Color.White.copy(alpha = .5f), fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp).graphicsLayer { rotationZ = 90f })
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(fmt("d/MM/yyyy", target), color = Color.White.copy(alpha = .4f), fontSize = 13.sp, style = Num)
+            }
+        } })
+}
+
+// 7 · Pixel: an 8-bit heart that beats, and the time in big pixels
+private val PixelFont = mapOf(
+    '0' to listOf("111", "101", "101", "101", "111"), '1' to listOf("010", "110", "010", "010", "111"),
+    '2' to listOf("111", "001", "111", "100", "111"), '3' to listOf("111", "001", "111", "001", "111"),
+    '4' to listOf("101", "101", "111", "001", "001"), '5' to listOf("111", "100", "111", "001", "111"),
+    '6' to listOf("111", "100", "111", "101", "111"), '7' to listOf("111", "001", "010", "010", "010"),
+    '8' to listOf("111", "101", "111", "101", "111"), '9' to listOf("111", "101", "111", "001", "111"),
+    ':' to listOf("0", "1", "0", "1", "0"),
+)
+private val Heart = listOf("01100110", "11111111", "11111111", "11111111", "01111110", "00111100", "00011000")
+
+@Composable
+private fun PixelFace(d: FaceData) {
+    val beat by rememberInfiniteTransition(label = "hb").animateFloat(0f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "hbt")
+    val pump = 1f + .12f * kotlin.math.max(0f, kotlin.math.sin(beat * 2 * Math.PI.toFloat() * 2).let { if (beat < .5f) it else 0f })
+    val col = d.color
+    Split(d,
+        { m -> Panel(m) {
+            Canvas(Modifier.fillMaxSize()) {
+                val cell = minOf(size.width / 10f, size.height / 9f)
+                val ox = (size.width - cell * 8) / 2; val oy = (size.height - cell * 7) / 2
+                scale(pump, center) {
+                    Heart.forEachIndexed { y, row -> row.forEachIndexed { x, ch ->
+                        if (ch == '1') {
+                            val shade = if (x == 1 && y == 1) Color.White.copy(alpha = .85f) else if (y >= 4) lerp(col, Color.Black, .25f) else col
+                            drawRect(shade, Offset(ox + x * cell + 1, oy + y * cell + 1), Size(cell - 2, cell - 2))
                         }
-                    }
+                    } }
                 }
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {  // + 0…4 minutes
-            repeat(4) { i -> Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(if (i < x.m % 5) d.color else Color.White.copy(alpha = .15f))) }
-        }
-    }
-}
-
-// ---- 7. Day: big time, the week, and today's timeline with the events
-
-@Composable
-private fun DayFace(d: FaceData) {
-    val x = hms(d.now)
-    val c0 = cal(d.now).apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }
-    val day0 = c0.timeInMillis
-    val today = d.events.filter { !it.allDay && it.start < day0 + 86_400_000L && it.end > day0 }
-    val fromH = 7f; val toH = 24f
-    val content: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(fmt("HH:mm", d.now), color = Color.White, fontSize = 72.sp, fontWeight = FontWeight.Medium, style = Num, lineHeight = 72.sp)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.padding(bottom = 10.dp)) {
-                Text(cap(fmt("EEEE", d.now)), color = d.color, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text(fmt("d MMMM", d.now), color = Color.White.copy(alpha = .7f), fontSize = 15.sp)
-            }
-        }
-        // the week: today highlighted, a dot when a day has something
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            val wk = cal(day0).apply { add(java.util.Calendar.DAY_OF_YEAR, -((get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7)) }
-            repeat(7) {
-                val t = wk.timeInMillis
-                val isToday = t == day0
-                val has = d.events.any { e -> e.start < t + 86_400_000L && e.end > t }
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(40.dp)) {
-                    Text(fmt("EEEEE", t).uppercase(), color = Color.White.copy(alpha = .45f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Box(Modifier.size(34.dp).clip(RoundedCornerShape(17.dp)).background(if (isToday) d.color else Color.Transparent), contentAlignment = Alignment.Center) {
-                        Text(fmt("d", t), color = if (isToday) Color.Black else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, style = Num)
+        } },
+        { m -> Panel(m) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(fmt("yyyy-MM-dd", d.now), color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold, style = Num,
+                    modifier = Modifier.background(Color.White).padding(horizontal = 8.dp, vertical = 2.dp))
+                Spacer(Modifier.height(12.dp))
+                val txt = fmt("HH:mm", d.now)
+                val blink = (d.now / 500) % 2 == 0L
+                Canvas(Modifier.fillMaxWidth().aspectRatio(3.2f)) {
+                    val cols = txt.sumOf { PixelFont.getValue(it)[0].length + 1 } - 1
+                    val cell = minOf(size.width / cols, size.height / 5f)
+                    var ox = (size.width - cell * cols) / 2; val oy = (size.height - cell * 5) / 2
+                    txt.forEach { ch ->
+                        val g = PixelFont.getValue(ch)
+                        g.forEachIndexed { y, row -> row.forEachIndexed { x, b ->
+                            if (b == '1' && (ch != ':' || blink)) drawRect(Color.White, Offset(ox + x * cell + 1, oy + y * cell + 1), Size(cell - 2, cell - 2))
+                        } }
+                        ox += (g[0].length + 1) * cell
                     }
-                    Box(Modifier.size(4.dp).clip(RoundedCornerShape(2.dp)).background(if (has) Color.White.copy(alpha = .6f) else Color.Transparent))
                 }
-                wk.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                Spacer(Modifier.height(10.dp))
+                Text(fmt("EEEE", d.now).uppercase(), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp,
+                    modifier = Modifier.border(2.dp, Color.White).padding(horizontal = 12.dp, vertical = 3.dp))
             }
-        }
-        // today's timeline
-        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-        Canvas(Modifier.fillMaxWidth().height(110.dp)) {
-            val w = size.width
-            fun xOf(hour: Float) = w * ((hour - fromH) / (toH - fromH)).coerceIn(0f, 1f)
-            val barY = size.height - 26.dp.toPx()
-            drawLine(Color.White.copy(alpha = .15f), Offset(0f, barY), Offset(w, barY), 2f)
-            for (hh in fromH.toInt()..toH.toInt() step 3) {
-                val xx = xOf(hh.toFloat())
-                drawLine(Color.White.copy(alpha = .25f), Offset(xx, barY - 6f), Offset(xx, barY + 6f), 2f)
-                val lay = measurer.measure("${hh % 24}h", TextStyle(color = Color.White.copy(alpha = .4f), fontSize = 11.sp))
-                drawText(lay, topLeft = Offset((xx - lay.size.width / 2f).coerceIn(0f, w - lay.size.width), barY + 10f))
-            }
-            today.forEachIndexed { i, e ->
-                val s = ((e.start - day0) / 3_600_000f); val en = ((e.end - day0) / 3_600_000f)
-                val x1 = xOf(s); val x2 = maxOf(xOf(en), x1 + 10f)
-                val top = 6f + (i % 2) * 36.dp.toPx()
-                val col = if (e.color != 0) Color(e.color) else d.color
-                drawRoundRect(col.copy(alpha = if (e.end < d.now) .35f else .85f), Offset(x1, top), Size(x2 - x1, 30.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(10f))
-                val lay = measurer.measure(e.title, TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, constraints = androidx.compose.ui.unit.Constraints(maxWidth = (x2 - x1 - 12f).toInt().coerceAtLeast(1)))
-                drawText(lay, topLeft = Offset(x1 + 6f, top + (30.dp.toPx() - lay.size.height) / 2f))
-            }
-            val nx = xOf(x.hf)
-            drawLine(d.color, Offset(nx, 0f), Offset(nx, barY), 3f, StrokeCap.Round)
-            drawCircle(d.color, 7f, Offset(nx, barY))
-        }
-        if (!d.calOk) Text("Afficher mon agenda", color = d.color, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { d.askCal() })
-        else if (today.isEmpty()) Text("Journée libre", color = Color.White.copy(alpha = .45f), fontSize = 14.sp)
-    }
-    if (d.landscape) Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1.4f), verticalArrangement = Arrangement.spacedBy(14.dp)) { content() }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) { EventList(d, 3); MiniPlayer(d.pb, d.cover) }
-    } else Column(Modifier.fillMaxSize().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
-        content()
-        EventList(d, 2)
-        MiniPlayer(d.pb, d.cover)
-    }
+        } })
 }
 
-// ---- 8. Orbit: hours, minutes and seconds as planets
-
+// 8 · Neon: glowing tubes that flicker a little, and the month in neon
 @Composable
-private fun OrbitFace(d: FaceData) {
-    val x = hms(d.now)
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-        Canvas(Modifier.fillMaxHeight().aspectRatio(1f)) {
-            val r = size.minDimension / 2; val c = center
-            fun orbit(k: Float, frac: Float, dot: Float, col: Color, trail: Boolean) {
-                val rr = r * k
-                drawCircle(Color.White.copy(alpha = .08f), rr, c, style = Stroke(2f))
-                if (trail) drawArc(col.copy(alpha = .5f), -90f, 360f * frac, false, Offset(c.x - rr, c.y - rr), Size(rr * 2, rr * 2), style = Stroke(4f, cap = StrokeCap.Round))
-                val a = Math.toRadians(frac * 360.0 - 90).toFloat()
-                val p = Offset(c.x + rr * kotlin.math.cos(a), c.y + rr * kotlin.math.sin(a))
-                drawCircle(col.copy(alpha = .25f), dot * 2.2f, p)
-                drawCircle(col, dot, p)
+private fun NeonFace(d: FaceData) {
+    val flick by rememberInfiniteTransition(label = "nf").animateFloat(0f, 1f, infiniteRepeatable(tween(4200, easing = LinearEasing)), label = "nft")
+    val on = if (flick in .62f..0.64f || flick in .66f..0.67f) .35f else 1f
+    val pink = Color(0xFFFF2D95); val cyan = Color(0xFF5CF2FF)
+    fun glow(c: Color, a: Float) = TextStyle(shadow = androidx.compose.ui.graphics.Shadow(c.copy(alpha = a), Offset.Zero, 28f))
+    Split(d,
+        { m -> Panel(m) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Canvas(Modifier.size(70.dp, 46.dp).graphicsLayer { alpha = on }) {  // a neon sign frame
+                    drawRoundRect(cyan.copy(alpha = .25f), style = Stroke(14f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(26f))
+                    drawRoundRect(cyan, style = Stroke(4f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(26f))
+                    drawCircle(pink.copy(alpha = .3f), 16f, center); drawCircle(pink, 8f, center, style = Stroke(4f))
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(fmt("HH:mm", d.now), color = Color.White, fontSize = if (d.landscape) 96.sp else 80.sp, fontWeight = FontWeight.Light, style = glow(pink, on).merge(Num),
+                    modifier = Modifier.graphicsLayer { alpha = .6f + .4f * on })
             }
-            orbit(.95f, x.s / 60f, r * .03f, Color.White, true)
-            orbit(.75f, (x.m + x.s / 60f) / 60f, r * .045f, d.color, true)
-            orbit(.55f, ((x.h % 12) + x.m / 60f) / 12f, r * .06f, lerp(d.color, Color.White, .4f), false)
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(fmt("HH:mm", d.now), color = Color.White, fontSize = 52.sp, fontWeight = FontWeight.Medium, style = Num)
-            Text(cap(fmt("EEE d MMM", d.now)), color = Color.White.copy(alpha = .6f), fontSize = 15.sp)
-        }
-    }
-}
-
-// ---- 9. Minimal: a calm dial, one colour for the seconds, nothing else
-
-@Composable
-private fun MinimalFace(d: FaceData) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        AnalogDial(d.now, d.color, if (d.landscape) Modifier.weight(1f).aspectRatio(1f) else Modifier.fillMaxWidth(.85f).aspectRatio(1f), numerals = false, minimal = true)
-        Text(fmt("d", d.now) + " · " + fmt("EEE", d.now).uppercase(), color = Color.White.copy(alpha = .55f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 3.sp)
-    }
+        } },
+        { m -> Panel(m) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+                Text(fmt("MMMM", d.now).uppercase(), color = cyan, fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp, style = glow(cyan, .9f))
+                Spacer(Modifier.height(8.dp))
+                StandbyMonth(d.now, pink)
+            }
+        } })
 }
 
 private fun evWhen(e: Ev, now: Long): String {
@@ -1849,6 +1984,9 @@ private object PcUi {
     val sessions = kotlinx.coroutines.flow.MutableStateFlow(false)
     /** Claude full screen. */
     val claudeFull = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** The window opened full screen, and where its card was (so it can grow out of it and back). */
+    val window = kotlinx.coroutines.flow.MutableStateFlow<Pair<Pc.PcWindow, androidx.compose.ui.geometry.Rect>?>(null)
+    val windowClosing = kotlinx.coroutines.flow.MutableStateFlow(false)
 }
 
 @Composable
@@ -1864,6 +2002,7 @@ private fun PcSheets() {
         }
     }
     AnimatedVisibility(picker, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { SessionPicker { PcUi.sessions.value = false } }
+    WindowViewer()
     AnimatedVisibility(guide, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { ClaudeGuide { PcUi.guide.value = false } }
 }
 
@@ -1904,6 +2043,7 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
             header()
             Reconnecting(online == false)
             StatsRow()
+            WindowsStrip()
             Spacer(Modifier.weight(1f))
             MiniPlayer(pb, cover)
         }
@@ -1912,8 +2052,135 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
         header()
         Reconnecting(online == false)
         StatsRow()
+        WindowsStrip()
         MiniPlayer(pb, cover)
         ClaudeFeed(Modifier.weight(1f))
+    }
+}
+
+// ---- the PC's windows: live thumbnails, one opens full screen
+
+/** Cards of the open windows, refreshed every few seconds. Tap one: it grows to the whole screen. */
+@Composable
+private fun WindowsStrip(modifier: Modifier = Modifier) {
+    val wins by Pc.windows.collectAsState()
+    val open by PcUi.window.collectAsState()
+    val closing by PcUi.windowClosing.collectAsState()
+    LaunchedEffect(Unit) { while (true) { if (Pc.online.value == true) Pc.refreshWindows(); delay(4000) } }
+    if (wins.isEmpty()) return
+    val shown = wins.filter { !it.minimized }
+    val selIndex = open?.let { o -> shown.indexOfFirst { it.id == o.first.id } } ?: -1
+    // the other cards leave the screen while one is open
+    val away by animateFloatAsState(if (open != null && !closing) 1f else 0f, spring(.85f, 260f), label = "away")
+    val screenW = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Fenêtres", color = Color.White.copy(alpha = .55f), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = .6.sp)
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(shown.size, key = { shown[it].id }) { k ->
+                val w = shown[k]
+                val dir = when { selIndex < 0 -> 0f; k < selIndex -> -1f; k > selIndex -> 1f; else -> 0f }
+                WindowCard(w, Modifier.graphicsLayer {
+                    translationX = dir * away * screenW
+                    alpha = if (k == selIndex) (if (open != null) 0f else 1f) else 1f - away * .6f
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun WindowCard(w: Pc.PcWindow, modifier: Modifier) {
+    val shots by Pc.shots.collectAsState()
+    val img = shots[w.id]
+    var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    LaunchedEffect(w.id) { while (true) { if (Pc.online.value == true && PcUi.window.value == null) Pc.shoot(w.id, 420); delay(3500) } }
+    Column(
+        modifier.width(170.dp).onGloballyPositioned { bounds = it.boundsInRoot() }
+            .clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .07f))
+            .clickable(onClickLabel = "Voir ${w.title} en grand") { PcUi.windowClosing.value = false; PcUi.window.value = w to bounds },
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 10f).background(Color.Black.copy(alpha = .35f)), contentAlignment = Alignment.Center) {
+            if (img != null) androidx.compose.foundation.Image(img.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+            else LoadingDots()
+        }
+        Text(w.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp))
+    }
+}
+
+@Composable
+private fun LoadingDots() {
+    val t by rememberInfiniteTransition(label = "ld").animateFloat(0f, 3f, infiniteRepeatable(tween(1100)), label = "ldt")
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        repeat(3) { i -> Box(Modifier.size(6.dp).graphicsLayer { alpha = if (t.toInt() == i) 1f else .3f }.clip(RoundedCornerShape(3.dp)).background(Color.White)) }
+    }
+}
+
+/**
+ * One window full screen: it grows out of its card to the middle of the screen (the other cards fly
+ * away), refreshes every second, pinch to zoom. Back / tap outside: it shrinks back into its card.
+ */
+@Composable
+private fun WindowViewer() {
+    val open by PcUi.window.collectAsState()
+    val o = open ?: return
+    val (w, from) = o
+    val shots by Pc.shots.collectAsState()
+    val img = shots[w.id]
+    val p = remember(w.id) { androidx.compose.animation.core.Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var zoom by remember(w.id) { mutableFloatStateOf(1f) }
+    var pan by remember(w.id) { mutableStateOf(Offset.Zero) }
+    fun close() {
+        PcUi.windowClosing.value = true
+        scope.launch { p.animateTo(0f, spring(.9f, 380f)); PcUi.window.value = null; PcUi.windowClosing.value = false }
+    }
+    LaunchedEffect(w.id) { p.animateTo(1f, spring(.78f, 260f)) }
+    LaunchedEffect(w.id) { while (true) { Pc.shoot(w.id, 1400); delay(1000) } }
+    BackHandler { close() }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val dens = LocalDensity.current
+        val W = constraints.maxWidth.toFloat(); val Hh = constraints.maxHeight.toFloat()
+        val ratio = img?.let { it.width.toFloat() / it.height } ?: (16f / 10f)
+        val pad = with(dens) { 14.dp.toPx() }
+        var tw = W - 2 * pad; var th = tw / ratio
+        val maxH = Hh * .72f
+        if (th > maxH) { th = maxH; tw = th * ratio }
+        val to = androidx.compose.ui.geometry.Rect(Offset((W - tw) / 2, (Hh - th) / 2 - with(dens) { 10.dp.toPx() }), androidx.compose.ui.geometry.Size(tw, th))
+        val k = p.value
+        fun lerpF(a: Float, b: Float) = a + (b - a) * k
+        val l = lerpF(from.left, to.left); val t = lerpF(from.top, to.top)
+        val rw = lerpF(from.width, to.width); val rh = lerpF(from.height.coerceAtLeast(1f) * 0f + from.width / (16f / 10f), to.height)
+        // scrim
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = k.coerceIn(0f, 1f) }.background(Color(0xF0070709))
+            .pointerInput(Unit) { detectTapGestures { close() } })
+        // title + actions, fading in once it's big
+        Column(Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 18.dp, start = 20.dp, end = 20.dp)
+            .graphicsLayer { alpha = ((k - .55f) / .45f).coerceIn(0f, 1f); translationY = (1f - k) * -40f }) {
+            Text(w.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(w.exe.removeSuffix(".exe") + " · en direct", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+        }
+        // the window itself
+        Box(
+            Modifier.offset { IntOffset(l.toInt(), t.toInt()) }.size(with(dens) { rw.toDp() }, with(dens) { rh.toDp() })
+                .graphicsLayer { shadowElevation = 30f * k; shape = RoundedCornerShape(with(dens) { (16 + 4 * k).dp.toPx() }); clip = true }
+                .background(Color.Black)
+                .pointerInput(w.id) {
+                    detectTransformGestures { _, panBy, z, _ ->
+                        zoom = (zoom * z).coerceIn(1f, 5f)
+                        pan = if (zoom == 1f) Offset.Zero else pan + panBy
+                    }
+                }
+                .pointerInput(w.id) { detectTapGestures(onDoubleTap = { zoom = if (zoom > 1f) 1f else 2.5f; pan = Offset.Zero }) },
+        ) {
+            if (img != null) androidx.compose.foundation.Image(img.asImageBitmap(), w.title,
+                Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y },
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+            else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() }
+        }
+        Text("Pince pour zoomer · double-touche · touche à côté pour fermer", color = Color.White.copy(alpha = .4f), fontSize = 12.sp,
+            modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 24.dp)
+                .graphicsLayer { alpha = ((k - .7f) / .3f).coerceIn(0f, 1f) })
     }
 }
 
