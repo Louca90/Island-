@@ -21,6 +21,16 @@ data class DeckButton(
     val closeIfOpen: Boolean = true,
     /** App keys: exe name(s) to watch, when the app isn't recognised by itself. */
     val process: String = "",
+    /** Page it sits on ("" = the main one). */
+    val page: String = "",
+    /** Takes two cells. */
+    val wide: Boolean = false,
+    /** Needs a second tap. */
+    val confirm: Boolean = false,
+    /** Icon only, bigger. */
+    val hideLabel: Boolean = false,
+    /** Has a long-press action. */
+    val hasHold: Boolean = false,
 ) {
     fun json(): JSONObject = JSONObject().put("label", label).put("color", String.format("#%06X", color and 0xFFFFFF))
         .put("icon", icon).put("action", JSONObject().put("type", type).put("target", target).apply {
@@ -258,7 +268,8 @@ object Pc {
     // ---- deck
 
     suspend fun refreshButtons() {
-        val a = req("GET", "/buttons")?.optJSONArray("buttons") ?: return
+        val r = req("GET", "/buttons") ?: return
+        val a = r.optJSONArray("buttons") ?: return
         buttons.value = (0 until a.length()).map { a.getJSONObject(it) }.map {
             val act = it.optJSONObject("action") ?: JSONObject()
             DeckButton(
@@ -266,16 +277,24 @@ object Pc {
                 runCatching { android.graphics.Color.parseColor(it.optString("color")) }.getOrDefault(0xFF333333.toInt()),
                 it.optString("icon"), act.optString("type", "app"), act.optString("target"),
                 act.optBoolean("toggle", true), act.optString("process"),
+                it.optString("page"), it.optBoolean("wide"), it.optBoolean("confirm"), it.optBoolean("hideLabel"),
+                it.optJSONObject("hold")?.optString("type").orEmpty().isNotBlank(),
             )
         }
+        pages.value = r.optJSONArray("pages")?.let { p -> (0 until p.length()).map { p.getString(it) } }.orEmpty()
+            .let { declared -> declared + buttons.value.map { it.page }.filter { it.isNotBlank() && it !in declared }.distinct() }
     }
+
+    /** Pages of the deck, in the editor's order (the main page "" isn't in the list). */
+    val pages = MutableStateFlow<List<String>>(emptyList())
 
     suspend fun saveButtons(list: List<DeckButton>): Boolean {
         buttons.value = list
         return req("POST", "/buttons", JSONObject().put("buttons", JSONArray(list.map { it.json() }))) != null
     }
 
-    suspend fun press(index: Int) { req("POST", "/press", JSONObject().put("id", index)) }
+    /** true when the PC did it. [hold] = the long-press action. */
+    suspend fun press(index: Int, hold: Boolean = false): Boolean = req("POST", "/press", JSONObject().put("id", index).put("hold", hold)) != null
 
     /** Runs an action without saving it (the "Tester" button of the editor). */
     suspend fun run(b: DeckButton) { req("POST", "/run", JSONObject().put("action", b.json().getJSONObject("action"))) }

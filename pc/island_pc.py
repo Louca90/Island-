@@ -327,8 +327,31 @@ def close_app(b: dict):
     _procs["t"] = 0
 
 
-def press_button(b: dict):
-    """A deck key: app keys open the app, or close it when it's already open."""
+def run_macro(steps):
+    """A macro: several actions one after the other, with a pause after each one if wanted."""
+    for st in steps[:30]:
+        try:
+            run_action(st.get("action") or {})
+        except Exception as e:
+            log(f"macro step: {e}")
+        time.sleep(max(0.0, min(30.0, float(st.get("delay", 0.3) or 0))))
+
+
+def press_button(b: dict, hold: bool = False):
+    """A deck key: app keys open the app, or close it when it's already open. hold = the long-press action."""
+    if hold:
+        a = b.get("hold") or {}
+        if not a.get("type"):
+            return
+        if a.get("type") == "multi":
+            threading.Thread(target=run_macro, args=(a.get("steps") or [],), daemon=True).start()
+        else:
+            run_action(a)
+        return
+    a = b.get("action") or {}
+    if a.get("type") == "multi":
+        threading.Thread(target=run_macro, args=(a.get("steps") or [],), daemon=True).start()
+        return
     if is_app_key(b) and app_running(b):
         threading.Thread(target=close_app, args=(b,), daemon=True).start()
         return
@@ -741,9 +764,32 @@ def default_browser_exe():
         return ""
 
 
+CUSTOM_ICONS = os.path.join(HERE, "icons", "custom")
+
+
+def key_record(x: dict):
+    """One deck key as stored: look (label, colour, icon, wide, label hidden, page), what it does,
+    and what a long press does."""
+    def act(a):
+        a = a if isinstance(a, dict) else {}
+        out = {k: a[k] for k in ("type", "target", "toggle", "process") if k in a}
+        if a.get("type") == "multi":
+            out["steps"] = [{"action": act(st.get("action")), "delay": float(st.get("delay", 0.3) or 0)}
+                            for st in (a.get("steps") or [])[:30] if isinstance(st, dict)]
+        return out
+    return {"label": str(x.get("label", ""))[:40], "color": str(x.get("color", "#333333")),
+            "icon": str(x.get("icon", ""))[:60], "action": act(x.get("action")),
+            "hold": act(x.get("hold")), "page": str(x.get("page", ""))[:30],
+            "wide": bool(x.get("wide")), "confirm": bool(x.get("confirm")), "hideLabel": bool(x.get("hideLabel"))}
+
+
 def button_icon(b: dict):
-    """Real icon for a deck key: its app, the installed app whose name matches the key / the link's scheme,
-    or the web browser for web links."""
+    """Real icon for a deck key: an image you chose, its app, the installed app whose name matches the
+    key / the link's scheme, or the web browser for web links."""
+    ic = b.get("icon") or ""
+    if ic.startswith("img:"):
+        f = os.path.join(CUSTOM_ICONS, os.path.basename(ic[4:]))
+        return open(f, "rb").read() if os.path.exists(f) else None
     act = b.get("action") or {}
     t, target = act.get("type", ""), act.get("target", "")
     cands = []
@@ -1244,9 +1290,8 @@ class H(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(png)
             elif path == "/buttons":
-                self._send(200, {"buttons": [{"id": i, "label": b.get("label", ""), "color": b.get("color", "#333333"),
-                                              "icon": b.get("icon", ""), "action": b.get("action", {})}
-                                             for i, b in enumerate(fresh()["buttons"])]})
+                self._send(200, {"buttons": [dict(key_record(b), id=i) for i, b in enumerate(fresh()["buttons"])],
+                                 "pages": fresh().get("pages") or []})
             elif path == "/apps":
                 self._send(200, {"apps": start_apps()})
             elif path == "/claude/sessions":
@@ -1273,18 +1318,29 @@ class H(BaseHTTPRequestHandler):
         try:
             b = self._body()
             if self.path == "/press":
-                press_button(fresh()["buttons"][int(b["id"])])
+                press_button(fresh()["buttons"][int(b["id"])], bool(b.get("hold")))
             elif self.path == "/run":
                 press_button({"label": b.get("label", ""), "action": b.get("action") or {}})
             elif self.path == "/toggle":
                 self._send(200, {"on": toggle_set(b.get("name", ""), b.get("on"))}); return
             elif self.path == "/buttons":
                 c = load_conf()
-                c["buttons"] = [{"label": str(x.get("label", ""))[:40], "color": str(x.get("color", "#333333")),
-                                 "icon": str(x.get("icon", ""))[:40], "action": x.get("action") or {}} for x in b.get("buttons", [])]
+                c["buttons"] = [key_record(x) for x in b.get("buttons", [])]
+                if isinstance(b.get("pages"), list):
+                    c["pages"] = [str(p)[:30] for p in b["pages"] if str(p).strip()][:20]
                 with open(CONF, "w", encoding="utf-8") as f:
                     json.dump(c, f, ensure_ascii=False, indent=2)
                 fresh()
+            elif self.path == "/iconupload":
+                import base64, hashlib
+                data = base64.b64decode(str(b.get("data", "")).split(",")[-1])
+                if len(data) > 600_000:
+                    raise ValueError("image trop lourde")
+                os.makedirs(CUSTOM_ICONS, exist_ok=True)
+                name = hashlib.sha1(data).hexdigest()[:16] + ".png"
+                with open(os.path.join(CUSTOM_ICONS, name), "wb") as f:
+                    f.write(data)
+                self._send(200, {"ok": True, "icon": "img:" + name}); return
             elif self.path == "/claude/send":
                 try:
                     claude_send(str(b.get("text", "")).strip(), str(b.get("session", "")), str(b.get("mode", "chat")), str(b.get("project", "")))
@@ -1491,97 +1547,149 @@ EDITOR_HTML = r'''<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><title>Island PC · Boutons</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{--bg:#0d0d10;--card:#17171c;--line:#26262d;--fg:#f4f4f6;--dim:#8b8b95;--green:#1ed760}
+:root{--bg:#0d0d10;--card:#17171c;--card2:#1e1e25;--line:#2a2a33;--fg:#f4f4f6;--dim:#8b8b95;--green:#1ed760}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 "Segoe UI",system-ui,sans-serif}
-header{display:flex;align-items:center;gap:14px;padding:22px 28px 8px}h1{font-size:26px;margin:0;flex:1}
-.sub{color:var(--dim);padding:0 28px 14px}
-main{display:grid;grid-template-columns:1fr 380px;gap:22px;padding:0 28px 28px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:12px;align-content:start}
-.key{aspect-ratio:1;border-radius:22px;padding:12px;display:flex;flex-direction:column;justify-content:space-between;cursor:pointer;position:relative;border:2px solid transparent;user-select:none}
-.key.sel{border-color:#fff}.key.drag{opacity:.35}.key .lbl{font-weight:600;font-size:13px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.badge{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:18px;overflow:hidden}
-.badge img{width:38px;height:38px;object-fit:contain}
+header{display:flex;align-items:center;gap:14px;padding:22px 28px 6px}h1{font-size:26px;margin:0;flex:1}
+.sub{color:var(--dim);padding:0 28px 12px}
+.tabs{display:flex;gap:8px;padding:0 28px 16px;flex-wrap:wrap;align-items:center}
+.tab{background:var(--card);border-radius:14px;padding:8px 14px;cursor:pointer;font-weight:600;border:2px solid transparent}
+.tab.on{background:#fff;color:#000}.tab.drop{border-color:var(--green)}
+main{display:grid;grid-template-columns:1fr 400px;gap:22px;padding:0 28px 28px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));grid-auto-rows:118px;gap:12px;align-content:start}
+.key{border-radius:22px;padding:12px;display:flex;flex-direction:column;justify-content:space-between;cursor:pointer;position:relative;border:2px solid transparent;user-select:none;overflow:hidden}
+.key.wide{grid-column:span 2}.key.sel{border-color:#fff}.key.drag{opacity:.35}
+.key .lbl{font-weight:600;font-size:13px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.key.nolabel{justify-content:center;align-items:center}.key.nolabel .badge{width:56px;height:56px}
+.key .tags{position:absolute;top:8px;right:10px;font-size:11px;color:#fff9;display:flex;gap:4px}
+.badge{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font-weight:800;font-size:18px;overflow:hidden;position:relative;flex:none}
+.badge img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .add{border:2px dashed #3a3a44;background:none;color:var(--dim);font-size:13px;font-weight:600;display:grid;place-items:center;text-align:center}
 .add b{font-size:30px;font-weight:300;display:block;color:#ccc}
-aside{background:var(--card);border-radius:24px;padding:20px;position:sticky;top:16px;align-self:start;max-height:calc(100vh - 32px);overflow:auto}
-label{display:block;color:var(--dim);font-size:12px;font-weight:700;margin:14px 0 6px;text-transform:uppercase;letter-spacing:.04em}
-input,select{width:100%;background:#0f0f13;border:1px solid var(--line);color:var(--fg);border-radius:12px;padding:10px 12px;font:inherit}
-.row{display:flex;gap:8px;align-items:center}.sw{width:30px;height:30px;border-radius:50%;cursor:pointer;border:3px solid transparent}.sw.on{border-color:#fff}
-button{background:#26262d;color:var(--fg);border:0;border-radius:14px;padding:10px 16px;font:600 14px "Segoe UI",sans-serif;cursor:pointer}
-button.pri{background:var(--green);color:#000}button.del{background:#3a1d1f;color:#ff6b6b}
-.chk{display:flex;gap:10px;align-items:center;margin-top:14px}.chk input{width:auto}
+aside{background:var(--card);border-radius:24px;padding:18px 20px;position:sticky;top:16px;align-self:start;max-height:calc(100vh - 32px);overflow:auto}
+h3{margin:18px 0 4px;font-size:13px;color:var(--green);text-transform:uppercase;letter-spacing:.06em}
+label{display:block;color:var(--dim);font-size:12px;font-weight:700;margin:12px 0 6px}
+input,select{width:100%;background:#0f0f13;border:1px solid var(--line);color:var(--fg);border-radius:12px;padding:9px 12px;font:inherit}
+.row{display:flex;gap:8px;align-items:center}.row>*{flex:1}.row>.fit{flex:none}
+.sw{width:28px;height:28px;border-radius:50%;cursor:pointer;border:3px solid transparent;flex:none}.sw.on{border-color:#fff}
+button{background:#26262d;color:var(--fg);border:0;border-radius:12px;padding:9px 14px;font:600 14px "Segoe UI",sans-serif;cursor:pointer}
+button.pri{background:var(--green);color:#000}button.del{background:#3a1d1f;color:#ff6b6b}button.small{padding:6px 10px;font-size:12.5px}
+.chk{display:flex;gap:10px;align-items:center;margin-top:10px;font-size:14px}.chk input{width:auto}
+.step{background:var(--card2);border-radius:14px;padding:10px;margin-top:8px}
 .modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:5}.modal.on{display:flex}
 .box{background:var(--card);border-radius:24px;width:min(820px,94vw);max-height:86vh;display:flex;flex-direction:column;padding:20px;gap:12px}
 .apps{overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px}
 .app{background:#0f0f13;border-radius:16px;padding:12px 8px;text-align:center;cursor:pointer;font-size:12.5px}
 .app:hover{background:#22222a}.app img{width:40px;height:40px;object-fit:contain;display:block;margin:0 auto 8px}
-.presets{display:flex;flex-wrap:wrap;gap:8px;overflow:auto}.presets h3{width:100%;margin:10px 0 0;font-size:13px;color:var(--dim)}
+.presets{display:flex;flex-wrap:wrap;gap:8px;overflow:auto}.presets h4{width:100%;margin:10px 0 0;font-size:13px;color:var(--dim)}
 .pr{background:#0f0f13;border-radius:12px;padding:8px 12px;cursor:pointer}.pr:hover{background:#22222a}
 .hint{color:var(--dim);font-size:12.5px;margin-top:6px}.saved{color:var(--green);font-size:13px;min-width:90px;text-align:right}
 </style></head><body>
 <header><h1>Boutons du téléphone</h1><span class="saved" id="saved"></span></header>
-<div class="sub">Clique un bouton pour le modifier, glisse-les pour les ranger. Tout s'enregistre tout seul et arrive sur le téléphone en quelques secondes.</div>
-<main><div class="grid" id="grid"></div><aside id="side"><div class="hint">Choisis un bouton à gauche, ou ajoute-en un.</div></aside></main>
-<div class="modal" id="m"><div class="box"><div class="row"><input id="q" placeholder="Rechercher une app…"><button onclick="closeM()">Fermer</button></div><div id="mbody" class="apps"></div></div></div>
+<div class="sub">Clique un bouton pour le modifier, glisse-le pour le ranger (ou sur un onglet pour le changer de page). Tout s'enregistre tout seul.</div>
+<div class="tabs" id="tabs"></div>
+<main><div class="grid" id="grid"></div><aside id="side"></aside></main>
+<div class="modal" id="m"><div class="box"><div class="row"><input id="q" placeholder="Rechercher une app…"><button class="fit" onclick="closeM()">Fermer</button></div><div id="mbody" class="apps"></div></div></div>
+<input type="file" id="file" accept="image/*" style="display:none">
 <script>
 const COLORS=["#1ED760","#34C759","#30B0C7","#0A84FF","#5865F2","#BF5AF2","#FF2D55","#FF453A","#FF9F0A","#FFD60A","#8E8E93","#2C2C2E"];
-const TYPES={app:"Ouvrir une app",url:"Ouvrir un lien",folder:"Ouvrir un dossier",keys:"Raccourci clavier",toggle:"Interrupteur",media:"Musique",text:"Écrire un texte",command:"Commande",close:"Fermer une app",screenshot:"Capture",lock:"Verrouiller",sleep:"Veille",power:"Éteindre / redémarrer",launch:"Ouvrir (ancien)"};
+const TYPES={app:"Ouvrir / fermer une app",url:"Ouvrir un lien",folder:"Ouvrir un dossier",keys:"Raccourci clavier",toggle:"Interrupteur",media:"Musique",text:"Écrire un texte",command:"Commande",close:"Fermer une app",screenshot:"Capture",lock:"Verrouiller",sleep:"Veille",power:"Éteindre / redémarrer",multi:"Macro (plusieurs actions)",launch:"Ouvrir (ancien)"};
 const TARGETS={toggle:[["mic","Micro"],["mute","Son du PC"],["dark","Mode sombre"],["awake","Rester éveillé"]],media:[["playpause","Lecture / pause"],["next","Suivant"],["prev","Précédent"],["volup","Volume +"],["voldown","Volume −"]],power:[["shutdown","Éteindre"],["restart","Redémarrer"],["hibernate","Hiberner"],["logoff","Déconnecter"]]};
+const PH={app:"choisis avec le bouton ci-dessous",url:"https://…",folder:"C:\\…",keys:"ctrl+shift+s",text:"texte à écrire",command:"commande",close:"Discord.exe"};
 const PRESETS={"Micro & son":[["Micro","#FF453A","toggle","mic"],["Son du PC","#FF9F0A","toggle","mute"],["Lecture / pause","#1ED760","media","playpause"],["Suivant","#1ED760","media","next"],["Volume +","#0A84FF","media","volup"],["Volume −","#0A84FF","media","voldown"]],
 "Enregistrement":[["Enregistrer l'écran","#FF2D55","keys","win+alt+r"],["Clip 30 s","#FF2D55","keys","win+alt+g"],["Capture","#BF5AF2","screenshot",""],["Game Bar","#34C759","keys","win+g"]],
 "Fenêtres":[["Bureau","#30B0C7","keys","win+d"],["Vue des tâches","#30B0C7","keys","win+tab"],["Bureau suivant","#30B0C7","keys","ctrl+win+right"],["Fermer la fenêtre","#FF453A","keys","alt+f4"]],
 "Système":[["Mode sombre","#5865F2","toggle","dark"],["Rester éveillé","#FF9F0A","toggle","awake"],["Verrouiller","#8E8E93","lock",""],["Veille","#2C2C2E","sleep",""],["Gestionnaire des tâches","#34C759","keys","ctrl+shift+esc"],["Paramètres","#8E8E93","url","ms-settings:"],["Téléchargements","#FFD60A","folder","~\\Downloads"],["Éteindre","#FF453A","power","shutdown"],["Redémarrer","#FF9F0A","power","restart"]]};
-let B=[],sel=-1,apps=null,dragI=-1,timer=0;
+let B=[],PAGES=[],page="",sel=-1,apps=null,dragI=-1,timer=0,pickFor=null;
 const $=id=>document.getElementById(id);
-const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const lum=h=>{const n=parseInt(h.slice(1),16);return(.299*(n>>16&255)+.587*(n>>8&255)+.114*(n&255))/255};
-const ver=b=>encodeURIComponent((b.label||"")+"|"+JSON.stringify(b.action||{}));
-async function load(){B=(await (await fetch("/buttons")).json()).buttons.map(({label,color,icon,action})=>({label,color,icon,action}));draw()}
-function save(){$("saved").textContent="…";clearTimeout(timer);timer=setTimeout(async()=>{await fetch("/buttons",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({buttons:B})});$("saved").textContent="Enregistré ✓";draw(false)},450)}
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const lum=h=>{const n=parseInt((h||"#333333").slice(1),16);return(.299*(n>>16&255)+.587*(n>>8&255)+.114*(n&255))/255};
+const ver=b=>encodeURIComponent((b.label||"")+"|"+(b.icon||"")+"|"+JSON.stringify(b.action||{}));
+// paths like "action", "hold", "action.steps.2.action"
+function getP(o,p){return p.split(".").reduce((a,k)=>a==null?a:a[k],o)}
+function setP(o,p,v){const ks=p.split(".");let a=o;for(let i=0;i<ks.length-1;i++){if(a[ks[i]]==null)a[ks[i]]={};a=a[ks[i]]}a[ks[ks.length-1]]=v}
+async function load(){const r=await (await fetch("/buttons")).json();B=r.buttons.map(({id,...k})=>k);PAGES=r.pages||[];allPages();draw()}
+function allPages(){B.forEach(b=>{if(b.page&&!PAGES.includes(b.page))PAGES.push(b.page)})}
+function save(){$("saved").textContent="…";clearTimeout(timer);timer=setTimeout(async()=>{await fetch("/buttons",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({buttons:B,pages:PAGES})});$("saved").textContent="Enregistré ✓";drawGrid()},450)}
 function badge(b,i){const c=b.color||"#333",fg=lum(c)>.6?"#000":"#fff";
- const letter=b.icon&&!b.icon.startsWith("mi:")?esc(b.icon):esc((b.label||"?")[0].toUpperCase());
- const img=i>=0?`<img src="/buttonicon?id=${i}&v=${ver(b)}" onerror="this.remove()" style="position:absolute">`:"";
- return `<div class="badge" style="background:${c};color:${fg};position:relative">${letter}${img}</div>`}
-function draw(side=true){const g=$("grid");g.innerHTML="";
- B.forEach((b,i)=>{const d=document.createElement("div");d.className="key"+(i==sel?" sel":"");d.draggable=true;
-  d.style.background=(b.color||"#333")+"38";d.innerHTML=badge(b,i)+`<div class="lbl">${esc(b.label)}</div>`;
+ const letter=b.icon&&!b.icon.startsWith("mi:")&&!b.icon.startsWith("img:")?esc(b.icon):esc((b.label||"?")[0].toUpperCase());
+ const img=i>=0?`<img src="/buttonicon?id=${i}&v=${ver(b)}" onerror="this.remove()">`:"";
+ return `<div class="badge" style="background:${c};color:${fg}">${letter}${img}</div>`}
+function drawTabs(){const t=$("tabs");t.innerHTML="";
+ ["",...PAGES].forEach(p=>{const d=document.createElement("div");d.className="tab"+(p==page?" on":"");d.textContent=p||"Principal";
+  d.onclick=()=>{page=p;sel=-1;draw()};
+  d.ondragover=e=>{e.preventDefault();d.classList.add("drop")};d.ondragleave=()=>d.classList.remove("drop");
+  d.ondrop=e=>{e.preventDefault();d.classList.remove("drop");if(dragI>=0){B[dragI].page=p;dragI=-1;save();draw()}};t.appendChild(d)});
+ const a=document.createElement("button");a.className="small";a.textContent="＋ Page";a.onclick=()=>{const n=(prompt("Nom de la nouvelle page")||"").trim();if(n&&!PAGES.includes(n)){PAGES.push(n);page=n;save();draw()}};t.appendChild(a);
+ if(page){const r=document.createElement("button");r.className="small";r.textContent="Renommer";r.onclick=()=>{const n=(prompt("Nouveau nom",page)||"").trim();if(!n||PAGES.includes(n))return;B.forEach(b=>{if(b.page==page)b.page=n});PAGES[PAGES.indexOf(page)]=n;page=n;save();draw()};t.appendChild(r);
+  const x=document.createElement("button");x.className="small del";x.textContent="Supprimer la page";x.onclick=()=>{if(!confirm("Les boutons de cette page reviennent sur la page Principal."))return;B.forEach(b=>{if(b.page==page)b.page=""});PAGES=PAGES.filter(p=>p!=page);page="";save();draw()};t.appendChild(x)}}
+function drawGrid(){const g=$("grid");g.innerHTML="";
+ B.forEach((b,i)=>{if((b.page||"")!=page)return;const d=document.createElement("div");d.className="key"+(i==sel?" sel":"")+(b.wide?" wide":"")+(b.hideLabel?" nolabel":"");d.draggable=true;
+  d.style.background=(b.color||"#333333")+"38";
+  const tags=[(b.hold&&b.hold.type)?"⏱":"",(b.action&&b.action.type=="multi")?"⚡":"",b.confirm?"✔︎":""].filter(Boolean).join(" ");
+  d.innerHTML=badge(b,i)+(b.hideLabel?"":`<div class="lbl">${esc(b.label)}</div>`)+(tags?`<div class="tags">${tags}</div>`:"");
   d.onclick=()=>{sel=i;draw()};d.ondragstart=()=>{dragI=i;d.classList.add("drag")};d.ondragend=()=>d.classList.remove("drag");
-  d.ondragover=e=>e.preventDefault();d.ondrop=e=>{e.preventDefault();if(dragI<0||dragI==i)return;const[x]=B.splice(dragI,1);B.splice(i,0,x);sel=i;dragI=-1;save();draw()};
+  d.ondragover=e=>e.preventDefault();d.ondrop=e=>{e.preventDefault();if(dragI<0||dragI==i)return;const[x]=B.splice(dragI,1);x.page=page;B.splice(i,0,x);sel=B.indexOf(x);dragI=-1;save();draw()};
   g.appendChild(d)});
- [["＋","Une app","openApps()"],["＋","Un lien","addLink()"],["＋","Une action","openPresets()"]].forEach(([p,t,f])=>{const d=document.createElement("div");d.className="key add";d.innerHTML=`<div><b>${p}</b>${t}</div>`;d.setAttribute("onclick",f);g.appendChild(d)});
- if(side)drawSide()}
-function drawSide(){const s=$("side");if(sel<0||!B[sel]){s.innerHTML='<div class="hint">Choisis un bouton à gauche, ou ajoute-en un.</div>';return}
- const b=B[sel],a=b.action||(b.action={type:"app",target:""}),t=a.type;
- let tgt="";
- if(TARGETS[t])tgt=`<select onchange="B[sel].action.target=this.value;save()">${TARGETS[t].map(([k,l])=>`<option value="${k}" ${k==a.target?"selected":""}>${l}</option>`).join("")}</select>`;
- else if(!["screenshot","lock","sleep"].includes(t))tgt=`<input value="${esc(a.target)}" oninput="B[sel].action.target=this.value;save()" placeholder="${{app:"choisis avec le bouton ci-dessous",url:"https://…",folder:"C:\\\\…",keys:"ctrl+shift+s",text:"texte à écrire",command:"commande",close:"Discord.exe"}[t]||""}">`;
- s.innerHTML=`<div class="row">${badge(b,sel)}<b style="font-size:18px;flex:1">${esc(b.label)||"Sans nom"}</b></div>
- <label>Nom</label><input value="${esc(b.label)}" oninput="B[sel].label=this.value;save();document.querySelectorAll('.key')[sel].querySelector('.lbl').textContent=this.value">
- <label>Couleur</label><div class="row" style="flex-wrap:wrap">${COLORS.map(c=>`<div class="sw ${c==b.color?"on":""}" style="background:${c}" onclick="B[sel].color='${c}';save();draw()"></div>`).join("")}<input type="color" value="${b.color||"#333333"}" style="width:44px;padding:2px;height:34px" onchange="B[sel].color=this.value.toUpperCase();save();draw()"></div>
- <label>Icône</label><input value="${b.icon&&!b.icon.startsWith("mi:")?esc(b.icon):""}" placeholder="vide = l'icône de l'app (automatique), ou un emoji" oninput="B[sel].icon=this.value;save()">
- <label>Action</label><select onchange="B[sel].action={type:this.value,target:(TARGETS[this.value]||[[""]])[0][0]};save();drawSide()">${Object.entries(TYPES).map(([k,l])=>`<option value="${k}" ${k==t?"selected":""}>${l}</option>`).join("")}</select>
- ${tgt?`<label>Cible</label>${tgt}`:""}
- ${t=="app"||t=="launch"?`<div style="margin-top:10px"><button onclick="openApps(true)">Choisir une app du PC</button></div>
-   <div class="chk"><input type="checkbox" id="tg" ${a.toggle===false?"":"checked"} onchange="B[sel].action.toggle=this.checked;save()"><label for="tg" style="margin:0;text-transform:none;font-size:14px;color:var(--fg)">Rappuyer ferme l'app si elle est ouverte</label></div>
-   <label>Processus (avancé)</label><input value="${esc(a.process||"")}" placeholder="auto, ex. Discord.exe" oninput="B[sel].action.process=this.value;save()"><div class="hint">Le nom du programme à surveiller, si l'app n'est pas reconnue toute seule.</div>`:""}
- <div class="row" style="margin-top:20px"><button class="pri" onclick="test()">Tester</button><button class="del" onclick="del()">Supprimer</button></div>`}
-async function test(){await fetch("/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({label:B[sel].label,action:B[sel].action})})}
+ [["Une app","openApps()"],["Un lien","addLink()"],["Une action","openPresets()"],["Une macro","addMacro()"]].forEach(([t,f])=>{const d=document.createElement("div");d.className="key add";d.innerHTML=`<div><b>＋</b>${t}</div>`;d.setAttribute("onclick",f);g.appendChild(d)})}
+function draw(){drawTabs();drawGrid();drawSide()}
+// the "what it does" block, reused for the main action, the long press and each macro step
+function actionUI(path,allowNone,noMacro){const a=getP(B[sel],path)||{};const t=a.type||"";
+ let opts=Object.entries(TYPES).filter(([k])=>!(noMacro&&k=="multi")).map(([k,l])=>`<option value="${k}" ${k==t?"selected":""}>${l}</option>`).join("");
+ if(allowNone)opts=`<option value="" ${t==""?"selected":""}>Rien</option>`+opts;
+ let h=`<select onchange="setType('${path}',this.value)">${opts}</select>`;
+ if(t=="multi"){const st=a.steps||[];
+  h+=st.map((s,j)=>`<div class="step"><div class="row"><b class="fit" style="color:var(--dim)">${j+1}.</b><button class="small fit" onclick="mvStep('${path}',${j},-1)">↑</button><button class="small fit" onclick="mvStep('${path}',${j},1)">↓</button><button class="small del fit" onclick="rmStep('${path}',${j})">✕</button></div>${actionUI(path+".steps."+j+".action",false,true)}<label>Pause après (s)</label><input type="number" step="0.1" min="0" max="30" value="${s.delay??0.3}" oninput="setP(B[sel],'${path}.steps.${j}.delay',parseFloat(this.value)||0);save()"></div>`).join("");
+  h+=`<button class="small" style="margin-top:8px" onclick="addStep('${path}')">＋ Ajouter une étape</button>`;return h}
+ if(TARGETS[t])h+=`<select style="margin-top:6px" onchange="setP(B[sel],'${path}.target',this.value);save()">${TARGETS[t].map(([k,l])=>`<option value="${k}" ${k==a.target?"selected":""}>${l}</option>`).join("")}</select>`;
+ else if(t&&!["screenshot","lock","sleep"].includes(t))h+=`<input style="margin-top:6px" value="${esc(a.target)}" placeholder="${PH[t]||""}" oninput="setP(B[sel],'${path}.target',this.value);save()">`;
+ if(t=="app"||t=="launch")h+=`<button class="small" style="margin-top:6px" onclick="openApps('${path}')">Choisir une app du PC</button>`;
+ return h}
+function setType(path,v){setP(B[sel],path,v?(v=="multi"?{type:"multi",steps:[{action:{type:"app",target:""},delay:0.5}]}:{type:v,target:(TARGETS[v]||[[""]])[0][0]}):{});save();drawSide();drawGrid()}
+function addStep(p){const a=getP(B[sel],p);a.steps=a.steps||[];a.steps.push({action:{type:"keys",target:""},delay:0.3});save();drawSide()}
+function rmStep(p,j){getP(B[sel],p).steps.splice(j,1);save();drawSide()}
+function mvStep(p,j,d){const s=getP(B[sel],p).steps;const k=j+d;if(k<0||k>=s.length)return;[s[j],s[k]]=[s[k],s[j]];save();drawSide()}
+function drawSide(){const s=$("side");if(sel<0||!B[sel]){s.innerHTML='<div class="hint">Choisis un bouton à gauche, ou ajoute-en un.<br><br>Astuces : ⚡ = macro, ⏱ = action sur appui long, ✔︎ = demande confirmation.</div>';return}
+ const b=B[sel],a=b.action||(b.action={type:"app",target:""});
+ const isImg=(b.icon||"").startsWith("img:");
+ s.innerHTML=`<div class="row">${badge(b,sel)}<b style="font-size:18px">${esc(b.label)||"Sans nom"}</b></div>
+ <h3>Apparence</h3>
+ <label>Nom</label><input value="${esc(b.label)}" oninput="B[sel].label=this.value;save()">
+ <div class="chk"><input type="checkbox" id="hl" ${b.hideLabel?"checked":""} onchange="B[sel].hideLabel=this.checked;save();drawGrid()"><label for="hl" style="margin:0;color:var(--fg);font-weight:400">Masquer le nom (icône seule, plus grande)</label></div>
+ <label>Couleur</label><div class="row" style="flex-wrap:wrap">${COLORS.map(c=>`<div class="sw ${c==b.color?"on":""}" style="background:${c}" onclick="B[sel].color='${c}';save();draw()"></div>`).join("")}<input class="fit" type="color" value="${b.color||"#333333"}" style="width:44px;padding:2px;height:32px" onchange="B[sel].color=this.value.toUpperCase();save();draw()"></div>
+ <label>Icône</label><div class="row"><input value="${b.icon&&!b.icon.startsWith("mi:")&&!isImg?esc(b.icon):""}" placeholder="auto (icône de l'app) ou un emoji" oninput="B[sel].icon=this.value;save()"><button class="small fit" onclick="$('file').click()">Image…</button>${b.icon?`<button class="small fit" onclick="B[sel].icon='';save();draw()">Auto</button>`:""}</div>
+ ${isImg?'<div class="hint">Image personnalisée.</div>':""}
+ <label>Taille</label><select onchange="B[sel].wide=this.value=='1';save();drawGrid()"><option value="0" ${b.wide?"":"selected"}>Normale</option><option value="1" ${b.wide?"selected":""}>Large (2 cases)</option></select>
+ <label>Page</label><select onchange="B[sel].page=this.value;page=this.value;save();draw()">${["",...PAGES].map(p=>`<option value="${esc(p)}" ${p==(b.page||"")?"selected":""}>${esc(p||"Principal")}</option>`).join("")}</select>
+ <h3>Appui</h3>${actionUI("action",false,false)}
+ ${a.type=="app"||a.type=="launch"?`<div class="chk"><input type="checkbox" id="tg" ${a.toggle===false?"":"checked"} onchange="B[sel].action.toggle=this.checked;save()"><label for="tg" style="margin:0;color:var(--fg);font-weight:400">Rappuyer ferme l'app si elle est ouverte</label></div>`:""}
+ <div class="chk"><input type="checkbox" id="cf" ${b.confirm?"checked":""} onchange="B[sel].confirm=this.checked;save();drawGrid()"><label for="cf" style="margin:0;color:var(--fg);font-weight:400">Demander confirmation (toucher deux fois)</label></div>
+ <h3>Appui long</h3>${actionUI("hold",true,false)}
+ <div class="row" style="margin-top:20px"><button class="pri" onclick="test('action')">Tester</button>${b.hold&&b.hold.type?`<button onclick="test('hold')">Tester l'appui long</button>`:""}<button class="del" onclick="del()">Supprimer</button></div>`}
+async function test(w){await fetch("/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({label:B[sel].label,action:B[sel][w]})})}
 function del(){B.splice(sel,1);sel=-1;save();draw()}
+function newKey(k){k.page=page;k.icon=k.icon||"";B.push(k);sel=B.length-1;save();draw()}
 function addLink(){const u=prompt("Le lien (https://…)");if(!u)return;let n="";try{n=new URL(u).hostname.replace(/^www\./,"").split(".")[0]}catch(e){}
- n=prompt("Le nom du bouton",n?n[0].toUpperCase()+n.slice(1):"Lien");B.push({label:n||"Lien",color:"#0A84FF",icon:"",action:{type:"url",target:u}});sel=B.length-1;save();draw()}
-let replace=false;
-async function openApps(rep=false){replace=rep;$("m").classList.add("on");$("q").style.display="";$("q").value="";$("q").focus();$("mbody").className="apps";
+ n=prompt("Le nom du bouton",n?n[0].toUpperCase()+n.slice(1):"Lien");newKey({label:n||"Lien",color:"#0A84FF",action:{type:"url",target:u}})}
+function addMacro(){newKey({label:"Macro",color:"#BF5AF2",action:{type:"multi",steps:[{action:{type:"app",target:""},delay:1},{action:{type:"keys",target:""},delay:0.3}]}})}
+async function openApps(path=null){pickFor=path;$("m").classList.add("on");$("q").style.display="";$("q").value="";$("q").focus();$("mbody").className="apps";
  if(!apps){$("mbody").innerHTML='<div class="hint">Chargement des apps…</div>';apps=(await (await fetch("/apps")).json()).apps}listApps()}
 function listApps(){const q=$("q").value.toLowerCase();$("mbody").innerHTML=apps.filter(a=>!q||a.name.toLowerCase().includes(q)).slice(0,300).map((a,i)=>
- `<div class="app" onclick='pick(${JSON.stringify(a).replace(/'/g,"&#39;")})'><img loading="lazy" src="/appicon?t=${encodeURIComponent(a.target)}" onerror="this.style.visibility='hidden'">${esc(a.name)}</div>`).join("")}
+ `<div class="app" onclick="pick(${apps.indexOf(a)})"><img loading="lazy" src="/appicon?t=${encodeURIComponent(a.target)}" onerror="this.style.visibility='hidden'">${esc(a.name)}</div>`).join("")}
 $("q").oninput=()=>{if($("mbody").className=="apps")listApps()};
-function pick(a){const b={label:a.name.slice(0,30),color:"#2C2C2E",icon:"",action:{type:"app",target:a.target,toggle:true}};
- if(replace&&sel>=0){B[sel].action={...B[sel].action,type:"app",target:a.target};if(!B[sel].label)B[sel].label=b.label}else{B.push(b);sel=B.length-1}closeM();save();draw()}
+function pick(i){const a=apps[i];
+ if(pickFor&&sel>=0){const cur=getP(B[sel],pickFor)||{};setP(B[sel],pickFor,{...cur,type:"app",target:a.target});if(!B[sel].label)B[sel].label=a.name.slice(0,30)}
+ else newKey({label:a.name.slice(0,30),color:"#2C2C2E",action:{type:"app",target:a.target,toggle:true}});closeM();save();draw()}
 function openPresets(){$("m").classList.add("on");$("q").style.display="none";$("mbody").className="presets";
- $("mbody").innerHTML=Object.entries(PRESETS).map(([g,l])=>`<h3>${g}</h3>`+l.map(p=>`<div class="pr" onclick='addPreset(${JSON.stringify(p).replace(/'/g,"&#39;")})'>${esc(p[0])}</div>`).join("")).join("")}
-function addPreset([label,color,type,target]){B.push({label,color,icon:"",action:{type,target}});sel=B.length-1;closeM();save();draw()}
+ $("mbody").innerHTML=Object.entries(PRESETS).map(([g,l])=>`<h4>${g}</h4>`+l.map((p,j)=>`<div class="pr" onclick="addPreset('${g}',${j})">${esc(p[0])}</div>`).join("")).join("")}
+function addPreset(g,j){const[label,color,type,target]=PRESETS[g][j];closeM();newKey({label,color,action:{type,target}})}
 function closeM(){$("m").classList.remove("on")}
 document.onkeydown=e=>{if(e.key=="Escape")closeM()};
+// custom image: squared, 128 px, sent to the PC
+$("file").onchange=async e=>{const f=e.target.files[0];if(!f||sel<0)return;const img=new Image();img.src=URL.createObjectURL(f);await img.decode();
+ const c=document.createElement("canvas");c.width=c.height=128;const x=c.getContext("2d");const s=Math.min(img.width,img.height);
+ x.drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,128,128);
+ const r=await (await fetch("/iconupload",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({data:c.toDataURL("image/png")})})).json();
+ if(r.icon){B[sel].icon=r.icon;save();draw()}e.target.value=""};
 load();
 </script></body></html>
 '''

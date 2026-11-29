@@ -1875,6 +1875,9 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
     val states by Pc.states.collectAsState()
     val scope = rememberCoroutineScope()
     val ctxPc = LocalContext.current
+    val pages by Pc.pages.collectAsState()
+    val pagePrefs = remember { ctxPc.getSharedPreferences("pc", Context.MODE_PRIVATE) }
+    var curPage by remember { mutableStateOf(pagePrefs.getString("page", "") ?: "") }
     val editing = false   // keys are edited on the PC (Island PC › Modifier les boutons)
     LaunchedEffect(Unit) {  // not keyed on the address: a switch to another address must not cancel the loop
         while (true) {
@@ -1897,13 +1900,23 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 4.dp),
         ) {
-            items(buttons.size) { i ->
-                val bt = buttons[i]
-                DeckKey(i, bt, look.style, editing, states) {
-                    scope.launch {
-                        if (bt.type == "toggle") Pc.toggle(bt.target)
-                        else { if (bt.isAppKey) Pc.flipApp(i); Pc.press(i) }
+            if (pages.isNotEmpty()) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val all = listOf("") + pages
+                    items(all.size) { k ->
+                        val p = all[k]; val on = p == curPage
+                        Text(p.ifBlank { "Principal" }, color = if (on) Color.Black else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(if (on) Color.White else Color.White.copy(alpha = .1f))
+                                .clickable { curPage = p; pagePrefs.edit().putString("page", p).apply() }.padding(horizontal = 12.dp, vertical = 7.dp))
                     }
+                }
+            }
+            val shown = buttons.withIndex().filter { it.value.page == curPage || (curPage !in pages && it.value.page.isBlank()) }
+            items(shown.size, span = { k -> androidx.compose.foundation.lazy.grid.GridItemSpan(if (shown[k].value.wide) minOf(2, maxLineSpan) else 1) }) { k ->
+                val (i, bt) = shown[k]
+                DeckKey(i, bt, look.style, editing, states, onHold = if (bt.hasHold) ({ Pc.press(i, hold = true) }) else null) {
+                    if (bt.type == "toggle") { Pc.toggle(bt.target); true }
+                    else { if (bt.isAppKey) Pc.flipApp(i); Pc.press(i) }
                 }
             }
             if (buttons.isEmpty()) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
@@ -2067,7 +2080,7 @@ private val KeyIconMap = KeyIcons.toMap()
 /** What a key shows when its icon is on "auto". */
 private fun autoIcon(b: DeckButton, on: Boolean?): String = when (b.type) {
     "url" -> "link"; "text" -> "text"; "command" -> "terminal"; "screenshot" -> "screenshot"; "mute" -> "volume_off"
-    "lock" -> "lock"; "sleep" -> "sleep"; "folder" -> "folder"; "close" -> "close"; "app" -> "apps"
+    "lock" -> "lock"; "sleep" -> "sleep"; "folder" -> "folder"; "close" -> "close"; "app" -> "apps"; "multi" -> "bolt"
     "keys" -> when (b.target) { "win+alt+r" -> "record"; "win+alt+g" -> "videocam"; "win+shift+s", "win+printscreen" -> "screenshot"
         "win+d" -> "desktop"; "win+v" -> "clipboard"; "win+." -> "emoji"; "ctrl+c" -> "copy"; "ctrl+v" -> "paste"; "ctrl+z" -> "undo"
         "alt+f4" -> "close"; "win+l" -> "lock"; "win+e" -> "folder"; "ctrl+shift+esc" -> "monitor"; "win+up" -> "fullscreen"
@@ -2087,7 +2100,7 @@ private fun toggleLit(b: DeckButton, states: Map<String, Boolean>, index: Int = 
     return if (b.target == "mic" || b.target == "mute") !v else v
 }
 
-private fun usesAppIcon(b: DeckButton) = b.icon.isBlank() && (b.type in setOf("app", "launch", "command", "close", "url"))
+private fun usesAppIcon(b: DeckButton) = b.icon.startsWith("img:") || (b.icon.isBlank() && (b.type in setOf("app", "launch", "command", "close", "url")))
 
 @Composable
 private fun KeyBadge(index: Int, b: DeckButton, style: String, big: Dp, states: Map<String, Boolean> = emptyMap()) {
@@ -2098,7 +2111,7 @@ private fun KeyBadge(index: Int, b: DeckButton, style: String, big: Dp, states: 
     val raw = states[b.target]
     when {
         appIcon != null -> androidx.compose.foundation.Image(appIcon!!.asImageBitmap(), b.label, Modifier.size(big))
-        b.icon.isNotBlank() && !b.icon.startsWith("mi:") -> Box(Modifier.size(big).clip(RoundedCornerShape(big * .3f)).background(tint), contentAlignment = Alignment.Center) {
+        b.icon.isNotBlank() && !b.icon.startsWith("mi:") && !b.icon.startsWith("img:") -> Box(Modifier.size(big).clip(RoundedCornerShape(big * .3f)).background(tint), contentAlignment = Alignment.Center) {
             Text(b.icon, fontSize = (big.value * .55f).sp)
         }
         else -> {
@@ -2115,16 +2128,28 @@ private fun KeyBadge(index: Int, b: DeckButton, style: String, big: Dp, states: 
     }
 }
 
+/**
+ * One key: press → the PC does it, and the key answers with ✓ (or ✕ if the PC didn't).
+ * Long press → its second action, when it has one. Keys that ask for it want a second tap.
+ */
 @Composable
-private fun DeckKey(index: Int, b: DeckButton, style: String, editing: Boolean, states: Map<String, Boolean>, onTap: () -> Unit) {
+private fun DeckKey(
+    index: Int, b: DeckButton, style: String, editing: Boolean, states: Map<String, Boolean>,
+    onHold: (suspend () -> Boolean)? = null, onTap: suspend () -> Boolean,
+) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var down by remember { mutableStateOf(false) }
-    var armed by remember { mutableStateOf(false) }  // power actions need a second tap
+    var armed by remember { mutableStateOf(false) }  // keys that ask for confirmation, and power keys
+    var result by remember { mutableStateOf<Boolean?>(null) }  // ✓ / ✕ for a moment
+    var busy by remember { mutableStateOf(false) }
     LaunchedEffect(armed) { if (armed) { delay(3000); armed = false } }
-    val sc by animateFloatAsState(if (down) .9f else 1f, spring(1f, 900f), label = "dk")
-    val glow by animateFloatAsState(if (down) 1f else 0f, tween(160), label = "dg")
+    LaunchedEffect(result) { if (result != null) { delay(900); result = null } }
+    val sc by animateFloatAsState(if (down) .92f else 1f, spring(.5f, 700f), label = "dk")
+    val glow by animateFloatAsState(if (down || busy) 1f else 0f, tween(160), label = "dg")
+    val flash by animateFloatAsState(if (result != null) 1f else 0f, tween(180), label = "fl")
     val lit = toggleLit(b, states, index)
     val litF by animateFloatAsState(if (lit == false) 0f else 1f, tween(220), label = "lit")
-    val wob by rememberInfiniteTransition(label = "wob").animateFloat(-1.2f, 1.2f, infiniteRepeatable(tween(260), RepeatMode.Reverse), label = "w")
     val col = if (armed) Color(0xFFFF453A) else Color(b.color)
     val base = when (style) {
         "solid" -> lerp(col, Color.White, glow * .25f)
@@ -2133,29 +2158,46 @@ private fun DeckKey(index: Int, b: DeckButton, style: String, editing: Boolean, 
     }
     val bg = lerp(Color.White.copy(alpha = .05f), base, .25f + .75f * litF)
     val fg = if (style == "solid" && litF > .5f && WidgetStyle.lum(b.color) > .6f) Color.Black else Color.White
-    Box(Modifier.aspectRatio(1f).graphicsLayer { scaleX = sc; scaleY = sc; rotationZ = if (editing) wob else 0f }) {
-        Column(
-            Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(bg)
-                .then(if (style == "outline") Modifier.border(2.dp, col.copy(alpha = .4f + .6f * litF), RoundedCornerShape(20.dp)) else Modifier)
-                .pointerInput(b, editing, armed) {
-                    detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = {
-                        if (!editing && b.type == "power" && !armed) armed = true else { armed = false; onTap() }
-                    })
+    val needsConfirm = b.confirm || b.type == "power"
+    fun fire(hold: Boolean) {
+        val f = if (hold) onHold ?: return else onTap
+        busy = true
+        haptic.performHapticFeedback(if (hold) androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress else androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+        scope.launch { result = runCatching { f() }.getOrDefault(false); busy = false }
+    }
+    Box(Modifier.then(if (b.wide) Modifier.aspectRatio(2.08f) else Modifier.aspectRatio(1f)).graphicsLayer { scaleX = sc; scaleY = sc }) {
+        Box(
+            Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(bg)
+                .then(if (style == "outline") Modifier.border(2.dp, col.copy(alpha = .4f + .6f * litF), RoundedCornerShape(22.dp)) else Modifier)
+                .pointerInput(b, editing, armed, onHold != null) {
+                    detectTapGestures(
+                        onPress = { down = true; tryAwaitRelease(); down = false },
+                        onLongPress = if (onHold != null) ({ fire(true) }) else null,
+                        onTap = { if (!editing && needsConfirm && !armed) armed = true else { armed = false; fire(false) } },
+                    )
                 }
-                .semantics { contentDescription = b.label + (if (lit != null) if (lit) ", activé" else ", désactivé" else ""); role = Role.Button }
-                .padding(10.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+                .semantics { contentDescription = b.label + (if (lit != null) if (lit) ", activé" else ", désactivé" else "") + (if (onHold != null) ", appui long : autre action" else ""); role = Role.Button }
+                .padding(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.Top) {
-                Box(Modifier.graphicsLayer { alpha = .5f + .5f * litF }) { KeyBadge(index, b, style, 32.dp, states) }
-                Spacer(Modifier.weight(1f))
+            if (b.hideLabel && !armed) Box(Modifier.align(Alignment.Center).graphicsLayer { alpha = .5f + .5f * litF }) { KeyBadge(index, b, style, if (b.wide) 52.dp else 46.dp, states) }
+            else {
+                Box(Modifier.align(Alignment.TopStart).graphicsLayer { alpha = .5f + .5f * litF }) { KeyBadge(index, b, style, 34.dp, states) }
+                Text(if (armed) "Toucher encore pour confirmer" else b.label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp, modifier = Modifier.align(Alignment.BottomStart))
+            }
+            Row(Modifier.align(Alignment.TopEnd), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (onHold != null) Box(Modifier.size(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = .45f)))
                 if (lit != null) Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(if (lit) Green else Color.White.copy(alpha = .3f)))
             }
-            Text(if (armed) "Confirmer ?" else b.label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
-                overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
         }
-        if (editing) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(RoundedCornerShape(11.dp)).background(Color.White), contentAlignment = Alignment.Center) {
-            PencilIcon(Color.Black, 13.dp)
+        // the PC's answer
+        if (flash > 0f) Box(
+            Modifier.fillMaxSize().graphicsLayer { alpha = flash }.clip(RoundedCornerShape(22.dp))
+                .background((if (result == false) Color(0xFFFF453A) else Green).copy(alpha = .28f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.compose.material3.Icon(if (result == false) MIcons.Rounded.Close else MIcons.Rounded.Check, null,
+                tint = Color.White, modifier = Modifier.size(30.dp).graphicsLayer { scaleX = .7f + .3f * flash; scaleY = .7f + .3f * flash })
         }
     }
 }
