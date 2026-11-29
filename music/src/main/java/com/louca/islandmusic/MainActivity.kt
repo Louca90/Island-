@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.text.withStyle
@@ -2394,40 +2395,68 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
             }
         }
         if (err.isNotBlank()) Text(err, color = Color(0xFFFF8A80), fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-        // answer box
+        // answer box — slim: a one-line bar on the panel, a messaging-style field full screen
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (mode == "chat") "Discussion" else "Code", color = if (mode == "chat") Color.White else Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 10.dp).clip(RoundedCornerShape(12.dp))
-                    .background(if (mode == "chat") Color.White.copy(alpha = .12f) else Color(0xFFD97757))
-                    .clickable(onClickLabel = "Changer de mode") { mode = if (mode == "chat") "code" else "chat" }.padding(horizontal = 10.dp, vertical = 6.dp))
-            OutlinedTextField(
-                draft, { draft = it }, maxLines = if (full) 6 else 3,
-                // on the small panel, typing opens Claude full screen (room for the keyboard and the answer)
-                modifier = Modifier.weight(1f).onFocusChanged { f -> if (f.isFocused && !full) PcUi.claudeFull.value = true },
-                placeholder = { Text(if (running) "Claude répond…" else "Écrire à Claude", fontSize = 14.sp) },
-                textStyle = TextStyle(fontSize = 15.sp, color = Color.White), shape = RoundedCornerShape(20.dp),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color(0xFFD97757), unfocusedBorderColor = Color.White.copy(alpha = .15f)),
-            )
+        val accentC = Color(0xFFD97757)
+        val modeIcon = if (mode == "chat") MIcons.AutoMirrored.Rounded.Chat else MIcons.Rounded.Code
+        if (!full) Row(
+            Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .08f))
+                .clickable(onClickLabel = "Écrire à Claude") { PcUi.claudeFull.value = true }.padding(start = 14.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.material3.Icon(modeIcon, null, tint = Color.White.copy(alpha = .5f), modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(if (running) "Claude répond…" else "Écrire à Claude", color = Color.White.copy(alpha = .45f), fontSize = 14.sp, modifier = Modifier.weight(1f))
+            if (running) Box(Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .12f))
+                .clickable(onClickLabel = "Arrêter") { scope.launch { Pc.stopClaude() } }, contentAlignment = Alignment.Center) {
+                androidx.compose.material3.Icon(MIcons.Rounded.Stop, null, tint = Color.White, modifier = Modifier.size(16.dp))
+            }
+        } else {
             val canSend = draft.isNotBlank() && !running
-            Box(
-                Modifier.padding(bottom = 4.dp).size(44.dp).clip(RoundedCornerShape(22.dp))
-                    .background(if (running) Color.White.copy(alpha = .15f) else if (canSend) Color(0xFFD97757) else Color.White.copy(alpha = .08f))
-                    .clickable(enabled = canSend || running, onClickLabel = if (running) "Arrêter" else "Envoyer") {
-                        if (running) scope.launch { Pc.stopClaude() }
-                        else {
-                            val t = draft.trim(); draft = ""
-                            val sid = if (isNew) "" else look.claudeSession.ifBlank { sessions.firstOrNull()?.id.orEmpty() }
-                            scope.launch { Pc.sendClaude(t, sid, mode) }
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = .09f))
+                    .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                // mode: one small round button inside the field
+                Box(Modifier.size(36.dp).clip(RoundedCornerShape(18.dp)).background(if (mode == "code") accentC.copy(alpha = .25f) else Color.Transparent)
+                    .clickable(onClickLabel = if (mode == "chat") "Passer en mode Code" else "Passer en mode Discussion") { mode = if (mode == "chat") "code" else "chat" },
+                    contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.Icon(modeIcon, null, tint = if (mode == "code") accentC else Color.White.copy(alpha = .6f), modifier = Modifier.size(18.dp))
+                }
+                androidx.compose.foundation.text.BasicTextField(
+                    draft, { draft = it },
+                    textStyle = TextStyle(fontSize = 15.sp, color = Color.White, lineHeight = 20.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(accentC), maxLines = 5,
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 8.dp).focusRequester(focus),
+                    decorationBox = { inner ->
+                        Box {
+                            if (draft.isEmpty()) Text(if (running) "Claude répond…" else if (mode == "chat") "Écrire à Claude" else "Demander à Claude (peut modifier le projet)",
+                                color = Color.White.copy(alpha = .4f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            inner()
                         }
                     },
-                contentAlignment = Alignment.Center,
-            ) {
-                androidx.compose.material3.Icon(if (running) MIcons.Rounded.Stop else MIcons.AutoMirrored.Rounded.Send, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                )
+                Box(
+                    Modifier.size(36.dp).clip(RoundedCornerShape(18.dp))
+                        .background(if (running) Color.White.copy(alpha = .15f) else if (canSend) accentC else Color.White.copy(alpha = .06f))
+                        .clickable(enabled = canSend || running, onClickLabel = if (running) "Arrêter" else "Envoyer") {
+                            if (running) scope.launch { Pc.stopClaude() }
+                            else {
+                                val t = draft.trim(); draft = ""
+                                val sid = if (isNew) "" else look.claudeSession.ifBlank { sessions.firstOrNull()?.id.orEmpty() }
+                                scope.launch { Pc.sendClaude(t, sid, mode) }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    androidx.compose.material3.Icon(if (running) MIcons.Rounded.Stop else MIcons.Rounded.ArrowUpward, null,
+                        tint = if (canSend || running) Color.White else Color.White.copy(alpha = .35f), modifier = Modifier.size(18.dp))
+                }
             }
         }
-        if (mode == "code" && !full) Unit
-        if (mode == "code") Text("Mode Code : Claude peut modifier des fichiers dans le dossier du projet.", color = Color.White.copy(alpha = .4f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
