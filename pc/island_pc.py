@@ -195,9 +195,9 @@ def dark_set(on: bool):
 def toggle_get(name: str):
     try:
         if name == "mic":
-            return com(lambda: bool(mic().GetMute()))
+            return AUDIO.call("get", name="mic")
         if name == "mute":
-            return com(lambda: bool(master().GetMute()))
+            return AUDIO.call("get", name="mute")
         if name == "dark":
             return dark_get()
         if name == "awake":
@@ -211,9 +211,9 @@ def toggle_set(name: str, on=None):
     cur = toggle_get(name)
     on = (not cur) if on is None else bool(on)
     if name == "mic":
-        com(lambda: mic().SetMute(1 if on else 0, None))
+        AUDIO.call("set", name="mic", on=on)
     elif name == "mute":
-        com(lambda: master().SetMute(1 if on else 0, None))
+        AUDIO.call("set", name="mute", on=on)
     elif name == "dark":
         dark_set(on)
     elif name == "awake":
@@ -228,7 +228,11 @@ def states():
         out["apps"] = {str(i): app_running(b) for i, b in enumerate(bs) if is_app_key(b)}
     except Exception as e:
         log(f"apps state: {e}")
-    for n in ("mic", "mute", "dark", "awake"):
+    try:
+        out.update(AUDIO.call("states"))
+    except Exception:
+        pass
+    for n in ("dark", "awake"):
         v = toggle_get(n)
         if v is not None:
             out[n] = v
@@ -380,49 +384,93 @@ def _com():
         pass  # already initialised in this thread
 
 
-# All sound work (pycaw / COM) runs on ONE thread. COM objects created in a short-lived request thread
-# and released later by another one crash the process in _ctypes; one apartment for all of them doesn't.
+# All sound work (pycaw / COM) runs in a small helper process (IslandPC.exe --audio), restarted if it dies.
+# pycaw/comtypes objects can crash a long-running process when they're freed; this way only the helper can.
 import queue as _queue
-_com_q = _queue.Queue()
-_com_thread = None
 
 
-def _com_worker():
+class _AudioHelper:
+    def __init__(self):
+        self.p = None
+        self.lines = None
+        self.lock = threading.Lock()
+
+    def _start(self):
+        cmd = [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)]) + ["--audio"]
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI", "_MEI"))}
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  creationflags=0x08000000, env=env)
+        q = _queue.Queue()
+        self.lines = q
+        out = self.p.stdout
+
+        def pump():
+            for line in out:
+                q.put(line)
+            q.put(None)
+        threading.Thread(target=pump, daemon=True).start()
+
+    def call(self, op, timeout=10, **kw):
+        with self.lock:
+            last = None
+            for _ in range(2):
+                try:
+                    if self.p is None or self.p.poll() is not None:
+                        self._start()
+                    self.p.stdin.write((json.dumps({"op": op, **kw}) + "\n").encode("utf-8"))
+                    self.p.stdin.flush()
+                    line = self.lines.get(timeout=timeout)
+                    if line is None:
+                        raise IOError("le module audio s'est arrêté")
+                    r = json.loads(line)
+                    if "error" in r:
+                        raise RuntimeError(r["error"])
+                    return r.get("v")
+                except RuntimeError:
+                    raise
+                except Exception as e:
+                    last = e
+                    try:
+                        self.p.kill()
+                    except Exception:
+                        pass
+                    self.p = None
+            log(f"audio helper: {last}")
+            raise RuntimeError(f"audio indisponible ({last})")
+
+
+AUDIO = _AudioHelper()
+
+
+def audio_child():
+    """IslandPC.exe --audio: answers sound requests, one JSON line in, one out."""
     _com()
-    import gc
-    last_gc = time.time()
-    while True:
+    src = sys.stdin.buffer if sys.stdin else os.fdopen(0, "rb")
+    dst = sys.stdout.buffer if sys.stdout else os.fdopen(1, "wb")
+    for raw in src:
         try:
-            fn, args, box, ev = _com_q.get(timeout=5)
-        except _queue.Empty:
-            fn = None
-        if time.time() - last_gc > 10:  # cycles (some hold COM objects) are freed here, in the COM thread only
-            gc.collect(); last_gc = time.time()
-        if fn is None:
-            continue
-        try:
-            box["v"] = fn(*args)
+            q = json.loads(raw)
+            op = q.get("op")
+            if op == "snapshot":
+                v = _audio_snapshot()
+            elif op == "master":
+                v = _master_set(q.get("volume"), q.get("muted"))
+            elif op == "app":
+                v = set_app_volume(q["app"], q.get("volume"), q.get("muted"))
+            elif op == "get":
+                v = bool((mic() if q["name"] == "mic" else master()).GetMute())
+            elif op == "set":
+                (mic() if q["name"] == "mic" else master()).SetMute(1 if q["on"] else 0, None); v = True
+            elif op == "states":
+                v = {"mic": bool(mic().GetMute()), "mute": bool(master().GetMute())}
+            else:
+                raise ValueError(op)
+            out = {"v": v}
         except Exception as e:
-            box["e"] = e
-        finally:
-            fn = args = None  # drop COM references here, in this thread
-            ev.set()
-
-
-def com(fn, *args, timeout=12):
-    global _com_thread
-    if _com_thread is None:
-        _com_thread = threading.Thread(target=_com_worker, daemon=True, name="com")
-        _com_thread.start()
-    if threading.current_thread() is _com_thread:
-        return fn(*args)
-    box, ev = {}, threading.Event()
-    _com_q.put((fn, args, box, ev))
-    if not ev.wait(timeout):
-        raise TimeoutError("audio occupé")
-    if "e" in box:
-        raise box["e"]
-    return box["v"]
+            out = {"error": str(e)}
+        dst.write((json.dumps(out) + "\n").encode("utf-8"))
+        dst.flush()
 
 
 def _audio_snapshot():
@@ -523,13 +571,18 @@ def claude_feed(session: str = ""):
             title = os.path.basename(e.get("cwd", "")) or title
             msg = e.get("message") or {}
             role = e.get("type")
+            if role not in ("user", "assistant") or e.get("isMeta"):
+                continue
             content = msg.get("content")
             blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
             for b in blocks:
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "text" and b.get("text", "").strip():
-                    items.append({"role": role, "kind": "text", "text": b["text"].strip()[:900]})
+                    t = b["text"].strip()
+                    if role == "user" and (t.startswith("<") or t.startswith("Caveat:")):
+                        continue  # system notes injected into the conversation, not something you wrote
+                    items.append({"role": role, "kind": "text", "text": t[:4000]})
                 elif b.get("type") == "tool_use":
                     inp = b.get("input") or {}
                     detail = inp.get("command") or inp.get("file_path") or inp.get("pattern") or inp.get("description") or ""
@@ -1046,7 +1099,7 @@ class H(BaseHTTPRequestHandler):
             elif path == "/claude/status":
                 self._send(200, claude_status())
             elif path == "/audio":
-                self._send(200, com(_audio_snapshot))
+                self._send(200, AUDIO.call("snapshot"))
             elif path == "/claude":
                 self._send(200, claude_feed(urllib.parse.unquote(params.get("session", ""))))
             else:
@@ -1087,9 +1140,9 @@ class H(BaseHTTPRequestHandler):
                 threading.Thread(target=check_update, daemon=True).start()
             elif self.path == "/volume":
                 if b.get("app") == "master":
-                    com(_master_set, b.get("volume"), b.get("muted"))
+                    AUDIO.call("master", volume=b.get("volume"), muted=b.get("muted"))
                 else:
-                    com(set_app_volume, b["app"], b.get("volume"), b.get("muted"))
+                    AUDIO.call("app", app=b["app"], volume=b.get("volume"), muted=b.get("muted"))
             self._send(200, {"ok": True})
         except Exception as e:
             log(f"POST {self.path}: {traceback.format_exc()}")
@@ -1393,6 +1446,11 @@ def discovery_forever():
 
 
 def main():
+    if "--audio" in sys.argv:  # sound helper process
+        try:
+            audio_child()
+        finally:
+            os._exit(0)
     if "--icon" in sys.argv:  # icon helper: extract one icon, write it, quit
         i = sys.argv.index("--icon")
         try:
@@ -1411,11 +1469,6 @@ def main():
     except Exception:
         pass
     log(f"start v{VERSION}")
-    # Python's automatic garbage collector could run in any thread and free COM objects there → crash.
-    # It's off; the COM thread collects every 10 s instead (com() starts it).
-    import gc
-    gc.disable()
-    com(lambda: None)
     threading.Thread(target=serve, args=(server,), daemon=True).start()
     threading.Thread(target=discovery_forever, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()
