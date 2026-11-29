@@ -59,7 +59,9 @@ DEFAULT_BUTTONS = [
     {"label": "Explorateur", "color": "#F2C94C", "action": {"type": "command", "target": "explorer"}},
     {"label": "Capture", "color": "#BB6BD9", "action": {"type": "keys", "target": "win+shift+s"}},
     {"label": "Bureau", "color": "#6FCF97", "action": {"type": "keys", "target": "win+d"}},
-    {"label": "Couper le son", "color": "#EB5757", "action": {"type": "mute"}},
+    {"label": "Micro", "color": "#FF453A", "icon": "mi:mic", "action": {"type": "toggle", "target": "mic"}},
+    {"label": "Enregistrer", "color": "#FF2D55", "icon": "mi:record", "action": {"type": "keys", "target": "win+alt+r"}},
+    {"label": "Couper le son", "color": "#EB5757", "icon": "mi:volume_off", "action": {"type": "toggle", "target": "mute"}},
     {"label": "Verrouiller", "color": "#828282", "action": {"type": "lock"}},
     {"label": "Veille", "color": "#2D2D2D", "action": {"type": "sleep"}},
 ]
@@ -138,6 +140,93 @@ def type_text(text: str):
             ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
+# ------------------------------------------------------------------ toggles (with a state the phone can show)
+
+AWAKE = {"on": False}
+
+
+def _awake_loop():
+    while True:
+        k = ctypes.windll.kernel32
+        k.SetThreadExecutionState(0x80000003 if AWAKE["on"] else 0x80000000)  # CONTINUOUS | SYSTEM | DISPLAY
+        time.sleep(20)
+
+
+def endpoint(dev):
+    from ctypes import POINTER, cast
+    from comtypes import CLSCTX_ALL
+    from pycaw.pycaw import IAudioEndpointVolume
+    ep = getattr(dev, "EndpointVolume", None)
+    if ep is None:
+        ep = cast(dev.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None), POINTER(IAudioEndpointVolume))
+    return ep
+
+
+def mic():
+    _com()
+    from pycaw.pycaw import AudioUtilities
+    return endpoint(AudioUtilities.GetMicrophone())
+
+
+PERSONALIZE = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+
+
+def dark_get():
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PERSONALIZE) as k:
+            return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        return False
+
+
+def dark_set(on: bool):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PERSONALIZE, 0, winreg.KEY_SET_VALUE) as k:
+        for n in ("AppsUseLightTheme", "SystemUsesLightTheme"):
+            winreg.SetValueEx(k, n, 0, winreg.REG_DWORD, 0 if on else 1)
+    res = ctypes.c_size_t()
+    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, "ImmersiveColorSet", 2, 300, ctypes.byref(res))
+
+
+def toggle_get(name: str):
+    try:
+        if name == "mic":
+            return bool(mic().GetMute())
+        if name == "mute":
+            return bool(master().GetMute())
+        if name == "dark":
+            return dark_get()
+        if name == "awake":
+            return AWAKE["on"]
+    except Exception as e:
+        log(f"toggle_get {name}: {e}")
+    return None
+
+
+def toggle_set(name: str, on=None):
+    cur = toggle_get(name)
+    on = (not cur) if on is None else bool(on)
+    if name == "mic":
+        mic().SetMute(1 if on else 0, None)
+    elif name == "mute":
+        master().SetMute(1 if on else 0, None)
+    elif name == "dark":
+        dark_set(on)
+    elif name == "awake":
+        AWAKE["on"] = on
+    return on
+
+
+def states():
+    out = {}
+    for n in ("mic", "mute", "dark", "awake"):
+        v = toggle_get(n)
+        if v is not None:
+            out[n] = v
+    return out
+
+
 def run_action(a: dict):
     t, target = a.get("type"), a.get("target", "")
     if t in ("launch", "app"):
@@ -160,6 +249,18 @@ def run_action(a: dict):
         type_text(target)
     elif t == "screenshot":
         press("win+shift+s")
+    elif t == "toggle":
+        toggle_set(target)
+    elif t == "folder":
+        os.startfile(os.path.expandvars(os.path.expanduser(target or "~")))
+    elif t == "close":  # close an app by its exe name
+        subprocess.Popen(f'taskkill /IM "{target}" /F', shell=True, creationflags=0x08000000)
+    elif t == "power":
+        cmd = {"shutdown": "shutdown /s /t 5", "restart": "shutdown /r /t 5", "logoff": "shutdown /l",
+               "hibernate": "shutdown /h"}.get(target)
+        if not cmd:
+            raise ValueError(f"power : {target}")
+        subprocess.Popen(cmd, shell=True, creationflags=0x08000000)
     else:
         raise ValueError(f"action inconnue : {t}")
 
@@ -299,6 +400,101 @@ def start_apps():
                         out.setdefault(n.lower(), {"name": n, "target": os.path.join(root, f)})
     _apps_cache["v"] = sorted(out.values(), key=lambda a: a["name"].lower()); _apps_cache["t"] = time.time()
     return _apps_cache["v"]
+
+
+# ------------------------------------------------------------------ real icons (whatever Windows shows for the app)
+
+_icon_cache = {}
+
+
+def shell_icon_png(parsing_name: str, size: int = 96):
+    """PNG of the icon Windows itself shows for an exe, a shortcut, a folder or a Start-menu app (shell:AppsFolder\\…)."""
+    if parsing_name in _icon_cache:
+        return _icon_cache[parsing_name]
+    png = None
+    try:
+        _com()
+        import io
+        import ctypes.wintypes as wt
+        from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+        from PIL import Image
+
+        class SIZE(ctypes.Structure):
+            _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+
+        class IShellItemImageFactory(IUnknown):
+            _iid_ = GUID("{bcc18b79-ba16-442f-80c4-8a59c30c463b}")
+            _methods_ = [COMMETHOD([], HRESULT, "GetImage", (["in"], SIZE, "size"), (["in"], ctypes.c_int, "flags"),
+                                   (["out"], ctypes.POINTER(wt.HBITMAP), "phbm"))]
+
+        shell32, gdi32, user32 = ctypes.windll.shell32, ctypes.windll.gdi32, ctypes.windll.user32
+        shell32.SHCreateItemFromParsingName.argtypes = [wt.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.POINTER(IShellItemImageFactory))]
+        shell32.SHCreateItemFromParsingName.restype = ctypes.c_long
+        fac = ctypes.POINTER(IShellItemImageFactory)()
+        hr = shell32.SHCreateItemFromParsingName(parsing_name, None, ctypes.byref(IShellItemImageFactory._iid_), ctypes.byref(fac))
+        if hr != 0 or not fac:
+            raise OSError(f"hr {hr & 0xFFFFFFFF:08x}")
+        hbm = fac.GetImage(SIZE(size, size), 0x1 | 0x4)  # BIGGERSIZEOK | ICONONLY
+
+        class BITMAP(ctypes.Structure):
+            _fields_ = [("bmType", ctypes.c_long), ("bmWidth", ctypes.c_long), ("bmHeight", ctypes.c_long),
+                        ("bmWidthBytes", ctypes.c_long), ("bmPlanes", ctypes.c_ushort), ("bmBitsPixel", ctypes.c_ushort),
+                        ("bmBits", ctypes.c_void_p)]
+
+        class BIH(ctypes.Structure):
+            _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                        ("biPlanes", ctypes.c_ushort), ("biBitCount", ctypes.c_ushort), ("biCompression", ctypes.c_uint32),
+                        ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_long), ("biYPelsPerMeter", ctypes.c_long),
+                        ("biClrUsed", ctypes.c_uint32), ("biClrImportant", ctypes.c_uint32)]
+
+        gdi32.GetObjectW.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p]
+        gdi32.GetDIBits.argtypes = [wt.HDC, wt.HBITMAP, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+        gdi32.DeleteObject.argtypes = [wt.HANDLE]
+        user32.GetDC.restype = wt.HDC
+        user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+        bm = BITMAP()
+        gdi32.GetObjectW(hbm, ctypes.sizeof(bm), ctypes.byref(bm))
+        w, h = bm.bmWidth, abs(bm.bmHeight)
+        bih = BIH(ctypes.sizeof(BIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        hdc = user32.GetDC(None)
+        gdi32.GetDIBits(hdc, hbm, 0, h, buf, ctypes.byref(bih), 0)
+        user32.ReleaseDC(None, hdc)
+        gdi32.DeleteObject(hbm)
+        im = Image.frombuffer("RGBA", (w, h), buf.raw, "raw", "BGRA", 0, 1)
+        if im.getextrema()[3][1] == 0:  # no alpha at all: old-style icon, make it opaque
+            im.putalpha(255)
+        out = io.BytesIO()
+        im.save(out, "PNG")
+        png = out.getvalue()
+    except Exception as e:
+        log(f"icon {parsing_name}: {e}")
+    _icon_cache[parsing_name] = png
+    return png
+
+
+def button_icon(b: dict):
+    """Real icon for a deck key: its app, or the installed app whose name matches the key / the link's scheme."""
+    act = b.get("action") or {}
+    t, target = act.get("type", ""), act.get("target", "")
+    cands = []
+    if t in ("app", "launch", "folder") and target and not target.endswith(":") and "://" not in target:
+        cands.append(os.path.expandvars(os.path.expanduser(target)))
+    if t in ("app", "launch", "command", "close") or (t == "url" and target.endswith(":")):
+        names = [b.get("label", "").lower()]
+        if target.endswith(":"):
+            names.append(target[:-1].lower())
+        if t in ("command", "close") and target:
+            names.append(os.path.basename(target).split(" ")[0].lower().removesuffix(".exe"))
+        for a in start_apps():
+            n = a["name"].lower()
+            if any(x and (n == x or n.startswith(x + " ") or n.split(" ")[0] == x) for x in names):
+                cands.append(a["target"])
+    for c in cands:
+        png = shell_icon_png(c)
+        if png:
+            return png
+    return None
 
 
 # ------------------------------------------------------------------ Claude Code sessions
@@ -443,7 +639,22 @@ class H(BaseHTTPRequestHandler):
         params = dict(p.split("=", 1) for p in q.split("&") if "=" in p)
         try:
             if path == "/hello":
-                self._send(200, {"name": socket.gethostname(), "version": VERSION, "latest": UPDATE["latest"], "update": UPDATE["state"]})
+                self._send(200, {"name": socket.gethostname(), "version": VERSION, "latest": UPDATE["latest"],
+                                 "update": UPDATE["state"], "states": states()})
+            elif path in ("/buttonicon", "/appicon"):
+                if path == "/buttonicon":
+                    bs = fresh()["buttons"]; i = int(params.get("id", "-1"))
+                    png = button_icon(bs[i]) if 0 <= i < len(bs) else None
+                else:
+                    png = shell_icon_png(urllib.parse.unquote(params.get("t", "")))
+                if not png:
+                    self._send(404, {}); return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.send_header("Cache-Control", "max-age=86400")
+                self.end_headers()
+                self.wfile.write(png)
             elif path == "/buttons":
                 self._send(200, {"buttons": [{"id": i, "label": b.get("label", ""), "color": b.get("color", "#333333"),
                                               "icon": b.get("icon", ""), "action": b.get("action", {})}
@@ -473,10 +684,12 @@ class H(BaseHTTPRequestHandler):
                 run_action(fresh()["buttons"][int(b["id"])]["action"])
             elif self.path == "/run":
                 run_action(b.get("action") or {})
+            elif self.path == "/toggle":
+                self._send(200, {"on": toggle_set(b.get("name", ""), b.get("on"))}); return
             elif self.path == "/buttons":
                 c = load_conf()
                 c["buttons"] = [{"label": str(x.get("label", ""))[:40], "color": str(x.get("color", "#333333")),
-                                 "icon": str(x.get("icon", ""))[:8], "action": x.get("action") or {}} for x in b.get("buttons", [])]
+                                 "icon": str(x.get("icon", ""))[:40], "action": x.get("action") or {}} for x in b.get("buttons", [])]
                 with open(CONF, "w", encoding="utf-8") as f:
                     json.dump(c, f, ensure_ascii=False, indent=2)
                 fresh()
@@ -699,6 +912,7 @@ def main():
     threading.Thread(target=serve, args=(server,), daemon=True).start()
     threading.Thread(target=discovery_forever, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()
+    threading.Thread(target=_awake_loop, daemon=True).start()
     if FROZEN and not os.path.exists(os.path.join(HERE, ".installed")):
         # first launch: start with Windows by default
         try:
