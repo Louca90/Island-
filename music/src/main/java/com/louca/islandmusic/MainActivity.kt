@@ -13,6 +13,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.text.drawText
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons as MIcons
 import androidx.compose.material.icons.rounded.*
@@ -1023,13 +1026,14 @@ private fun PageDots(current: Int, n: Int, modifier: Modifier) {
     }
 }
 
-private data class Ev(val title: String, val start: Long, val allDay: Boolean, val color: Int)
+private data class Ev(val title: String, val start: Long, val end: Long, val allDay: Boolean, val color: Int)
 
+/** Events from the start of today to a week ahead (today's past ones too: the day timeline shows them). */
 private fun loadEvents(ctx: Context): List<Ev> {
     if (ctx.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) != android.content.pm.PackageManager.PERMISSION_GRANTED) return emptyList()
-    val now = System.currentTimeMillis()
+    val day0 = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0) }.timeInMillis
     val uri = android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon()
-        .let { android.content.ContentUris.appendId(it, now - 3_600_000); android.content.ContentUris.appendId(it, now + 7 * 86_400_000L); it.build() }
+        .let { android.content.ContentUris.appendId(it, day0); android.content.ContentUris.appendId(it, day0 + 8 * 86_400_000L); it.build() }
     val out = ArrayList<Ev>()
     runCatching {
         ctx.contentResolver.query(uri, arrayOf(
@@ -1037,18 +1041,30 @@ private fun loadEvents(ctx: Context): List<Ev> {
             android.provider.CalendarContract.Instances.END, android.provider.CalendarContract.Instances.ALL_DAY,
             android.provider.CalendarContract.Instances.DISPLAY_COLOR,
         ), null, null, android.provider.CalendarContract.Instances.BEGIN + " ASC")?.use { c ->
-            while (c.moveToNext() && out.size < 5) {
-                if (c.getLong(2) < now) continue
-                out += Ev(c.getString(0) ?: "(sans titre)", c.getLong(1), c.getInt(3) == 1, c.getInt(4))
+            while (c.moveToNext() && out.size < 40) {
+                out += Ev(c.getString(0) ?: "(sans titre)", c.getLong(1), c.getLong(2), c.getInt(3) == 1, c.getInt(4))
             }
         }
     }
     return out
 }
 
+private fun upcoming(evs: List<Ev>, now: Long) = evs.filter { it.end > now }
+
+/** Everything a clock face may need. */
+private class FaceData(
+    val now: Long, val color: Color, val landscape: Boolean, val events: List<Ev>, val calOk: Boolean,
+    val askCal: () -> Unit, val pb: Playback?, val cover: android.graphics.Bitmap?,
+)
+
+private val FaceNames = listOf("Agenda", "Float", "Solaire", "Analogique", "Flip", "Mots", "Journée", "Orbite", "Minimal")
+
+private val FaceColors = listOf(0, 0xFFFFFFFF, 0xFFFF3B30, 0xFFFF9F0A, 0xFFFFD60A, 0xFF30D158, 0xFF64D2FF, 0xFF0A84FF, 0xFFBF5AF2, 0xFFFF375F)
+    .map { it.toInt() }
+
 /**
- * Time & agenda. The clock area scrolls vertically between animated designs (remembered);
- * the calendar keeps a fixed size so nothing jumps when events load.
+ * Time & agenda, StandBy style: the whole screen scrolls vertically from one face to the next
+ * (remembered). Long-press a face to change its colour (red = night).
  */
 @Composable
 private fun ClockPage(pb: Playback?, cover: android.graphics.Bitmap?, accent: Color, landscape: Boolean) {
@@ -1059,191 +1075,516 @@ private fun ClockPage(pb: Playback?, cover: android.graphics.Bitmap?, accent: Co
     val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { calOk = it }
     val events = remember(calOk, now / 300_000) { loadEvents(ctx) }
     val prefs = remember { ctx.getSharedPreferences("clock", Context.MODE_PRIVATE) }
-    val designs = 4
-    val vp = androidx.compose.foundation.pager.rememberPagerState(initialPage = prefs.getInt("design", 0)) { designs }
-    LaunchedEffect(vp.settledPage) { prefs.edit().putInt("design", vp.settledPage).apply() }
+    val n = FaceNames.size
+    val vp = androidx.compose.foundation.pager.rememberPagerState(initialPage = prefs.getInt("face", 0).coerceIn(0, n - 1)) { n }
+    var colors by remember { mutableStateOf(List(n) { prefs.getInt("fcol$it", 0) }) }
+    var picking by remember { mutableStateOf(false) }
+    var showName by remember { mutableStateOf(false) }
+    LaunchedEffect(vp.settledPage) { prefs.edit().putInt("face", vp.settledPage).apply(); showName = true; delay(1400); showName = false }
 
-    val clocks: @Composable (Modifier) -> Unit = { m ->
-        Box(m) {
-            androidx.compose.foundation.pager.VerticalPager(vp, Modifier.fillMaxSize()) { d ->
-                Box(Modifier.fillMaxSize(), contentAlignment = if (landscape) Alignment.CenterStart else Alignment.Center) {
-                    when (d) {
-                        1 -> FlipClock(now)
-                        2 -> AnalogClock(now, accent)
-                        3 -> OrbitClock(now, accent)
-                        else -> BigClock(now, landscape)
-                    }
+    Box(Modifier.fillMaxSize()) {
+        androidx.compose.foundation.pager.VerticalPager(vp, Modifier.fillMaxSize(), beyondViewportPageCount = 0) { i ->
+            val c = colors[i].let { if (it == 0) lerp(accent, Color.White, .2f) else Color(it) }
+            val d = FaceData(now, c, landscape, events, calOk, { ask.launch(android.Manifest.permission.READ_CALENDAR) }, pb, cover)
+            Box(
+                Modifier.fillMaxSize().padding(vertical = 18.dp)
+                    .pointerInput(i) { detectTapGestures(onLongPress = { picking = true }) },
+                contentAlignment = Alignment.Center,
+            ) {
+                when (i) {
+                    0 -> AgendaFace(d)
+                    1 -> FloatFace(d)
+                    2 -> SolarFace(d)
+                    3 -> AnalogFace(d)
+                    4 -> FlipFace(d)
+                    5 -> WordFace(d)
+                    6 -> DayFace(d)
+                    7 -> OrbitFace(d)
+                    else -> MinimalFace(d)
                 }
             }
-            // which design: a small vertical rail
-            Column(Modifier.align(Alignment.CenterEnd), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                repeat(designs) { i ->
-                    val h by animateFloatAsState(if (i == vp.currentPage) 16f else 5f, tween(260), label = "vd")
-                    Box(Modifier.size(5.dp, h.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = if (i == vp.currentPage) .8f else .3f)))
+        }
+        // which face: a rail on the right, and its name for a moment after a swipe
+        Column(Modifier.align(Alignment.CenterEnd).padding(end = 2.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            repeat(n) { i ->
+                val h by animateFloatAsState(if (i == vp.currentPage) 16f else 5f, tween(260), label = "vd")
+                Box(Modifier.size(5.dp, h.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = if (i == vp.currentPage) .8f else .25f)))
+            }
+        }
+        AnimatedVisibility(showName && !picking, Modifier.align(Alignment.TopCenter).padding(top = 6.dp), enter = fadeIn(), exit = fadeOut()) {
+            Text(FaceNames[vp.currentPage], color = Color.White.copy(alpha = .75f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .12f)).padding(horizontal = 12.dp, vertical = 5.dp))
+        }
+        AnimatedVisibility(picking, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp), enter = fadeIn() + androidx.compose.animation.slideInVertically { it / 2 }, exit = fadeOut()) {
+            Row(
+                Modifier.clip(RoundedCornerShape(28.dp)).background(Color(0xE61A1B1F)).padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FaceColors.forEach { col ->
+                    val on = colors[vp.currentPage] == col
+                    Box(
+                        Modifier.size(32.dp).clip(RoundedCornerShape(16.dp))
+                            .background(if (col == 0) androidx.compose.ui.graphics.Brush.sweepGradient(listOf(Color(0xFFFF375F), Color(0xFFFFD60A), Color(0xFF30D158), Color(0xFF0A84FF), Color(0xFFFF375F)))
+                                else androidx.compose.ui.graphics.SolidColor(Color(col)))
+                            .border(if (on) 3.dp else 0.dp, Color.White, RoundedCornerShape(16.dp))
+                            .clickable(onClickLabel = if (col == 0) "Couleur de la pochette" else "Couleur") {
+                                colors = colors.toMutableList().also { it[vp.currentPage] = col }
+                                prefs.edit().putInt("fcol${vp.currentPage}", col).apply()
+                            },
+                    )
+                }
+                Text("OK", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).clickable { picking = false }.padding(horizontal = 14.dp, vertical = 7.dp))
+            }
+        }
+    }
+}
+
+// ---- helpers
+
+private val fr = java.util.Locale.FRANCE
+private fun fmt(p: String, t: Long) = java.text.SimpleDateFormat(p, fr).format(java.util.Date(t))
+private fun cap(s: String) = s.replaceFirstChar { it.uppercase() }
+private fun cal(t: Long) = java.util.Calendar.getInstance().apply { timeInMillis = t }
+
+/** Hour, minute, second (with fractions) of the day. */
+private data class Hms(val h: Int, val m: Int, val s: Float) {
+    val hf get() = h + m / 60f + s / 3600f
+}
+private fun hms(t: Long): Hms = cal(t).let { Hms(it.get(java.util.Calendar.HOUR_OF_DAY), it.get(java.util.Calendar.MINUTE), it.get(java.util.Calendar.SECOND) + it.get(java.util.Calendar.MILLISECOND) / 1000f) }
+
+@Composable
+private fun Card(modifier: Modifier, content: @Composable BoxScope.() -> Unit) =
+    Box(modifier.clip(RoundedCornerShape(32.dp)).background(Color.White.copy(alpha = .08f)).padding(18.dp), content = content)
+
+// ---- 1. Agenda: StandBy's widget pair — clock card + calendar card
+
+@Composable
+private fun AgendaFace(d: FaceData) {
+    val clock: @Composable (Modifier) -> Unit = { m ->
+        Card(m) {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                AnalogDial(d.now, d.color, Modifier.weight(1f, fill = false).aspectRatio(1f).fillMaxSize(), numerals = false)
+                Spacer(Modifier.height(10.dp))
+                Text(fmt("HH:mm", d.now), color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, style = Num)
+            }
+        }
+    }
+    val calendar: @Composable (Modifier) -> Unit = { m ->
+        Card(m) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Column(Modifier.weight(1f)) {
+                        Text(cap(fmt("EEEE", d.now)).uppercase(), color = d.color, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(fmt("d", d.now), color = Color.White, fontSize = 44.sp, fontWeight = FontWeight.Light, style = Num, lineHeight = 46.sp)
+                    }
+                    Text(cap(fmt("MMMM", d.now)), color = Color.White.copy(alpha = .6f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+                MonthGrid(d.now, d.color, compact = true)
+                EventList(d, max = if (d.landscape) 2 else 3, Modifier.weight(1f, fill = false))
+            }
+        }
+    }
+    if (d.landscape) Column(Modifier.fillMaxSize().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            clock(Modifier.weight(1f).fillMaxHeight())
+            calendar(Modifier.weight(1f).fillMaxHeight())
+        }
+        MiniPlayer(d.pb, d.cover)
+    } else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        clock(Modifier.fillMaxWidth().weight(.85f))
+        calendar(Modifier.fillMaxWidth().weight(1.15f))
+        MiniPlayer(d.pb, d.cover)
+    }
+}
+
+@Composable
+private fun EventList(d: FaceData, max: Int, modifier: Modifier = Modifier) {
+    val list = upcoming(d.events, d.now).take(max)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            !d.calOk -> Text("Afficher mon agenda", color = d.color, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { d.askCal() }.padding(vertical = 4.dp))
+            list.isEmpty() -> Text("Rien de prévu cette semaine", color = Color.White.copy(alpha = .45f), fontSize = 13.sp)
+            else -> list.forEach { e ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(4.dp, 28.dp).clip(RoundedCornerShape(2.dp)).background(if (e.color != 0) Color(e.color) else d.color))
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(e.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(evWhen(e, d.now), color = Color.White.copy(alpha = .55f), fontSize = 12.sp, maxLines = 1)
+                    }
                 }
             }
         }
     }
-    val agenda: @Composable (Modifier) -> Unit = { m ->
-        Column(m, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            MonthGrid(now)
-            if (!calOk) Pill("Afficher mon agenda", Color.White.copy(alpha = .12f), Color.White) { ask.launch(android.Manifest.permission.READ_CALENDAR) }
-            else if (events.isEmpty()) Text("Rien de prévu cette semaine", color = Color.White.copy(alpha = .5f), fontSize = 14.sp)
-            else Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                events.forEach { e ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(4.dp, 30.dp).clip(RoundedCornerShape(2.dp)).background(if (e.color != 0) Color(e.color) else Green))
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(e.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(evWhen(e, now), color = Color.White.copy(alpha = .55f), fontSize = 13.sp, maxLines = 1)
+}
+
+// ---- 2. Float: huge bubbly digits that drift
+
+@Composable
+private fun FloatFace(d: FaceData) {
+    val t = fmt("HHmm", d.now)
+    val phase = (d.now % 12_000L) / 12_000f * 2f * Math.PI.toFloat()
+    val size = if (d.landscape) 190.sp else 150.sp
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        @Composable
+        fun pair(a: Int, b: Int) = Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+            listOf(a, b).forEach { i ->
+                val bob = kotlin.math.sin(phase + i * 1.3f) * 10f
+                val rot = kotlin.math.sin(phase * .7f + i) * 3f
+                androidx.compose.animation.AnimatedContent(t[i], label = "fl", transitionSpec = {
+                    (androidx.compose.animation.scaleIn(spring(.55f, 300f), .6f) + fadeIn()) togetherWith (androidx.compose.animation.scaleOut(tween(200), 1.3f) + fadeOut(tween(200)))
+                }) { ch ->
+                    Text("$ch", fontSize = size, fontWeight = FontWeight.Black, lineHeight = size, style = Num.copy(
+                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(listOf(lerp(d.color, Color.White, .55f), d.color, lerp(d.color, Color.Black, .25f))),
+                        shadow = androidx.compose.ui.graphics.Shadow(d.color.copy(alpha = .55f), Offset(0f, 12f), 40f),
+                    ), modifier = Modifier.graphicsLayer { translationY = bob * density; rotationZ = rot })
+                }
+            }
+        }
+        if (d.landscape) Row(verticalAlignment = Alignment.CenterVertically) { pair(0, 1); Spacer(Modifier.width(36.dp)); pair(2, 3) }
+        else { pair(0, 1); pair(2, 3) }
+        Text(cap(fmt("EEEE d MMMM", d.now)), color = Color.White.copy(alpha = .7f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+// ---- 3. Solar: a sun that crosses the sky with the day, thin numbers
+
+@Composable
+private fun SolarFace(d: FaceData) {
+    val x = hms(d.now)
+    val dayT = ((x.hf - 6f) / 16f).coerceIn(-.1f, 1.1f)   // 6 h → 22 h
+    val spin = (d.now % 60_000L) / 60_000f * 360f
+    val pulse = (kotlin.math.sin(d.now / 900.0) * .5 + .5).toFloat()
+    Box(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width; val h = size.height
+            val cx = w * (.12f + .76f * dayT)
+            val cy = h * (.78f - .62f * kotlin.math.sin(Math.PI * dayT.coerceIn(0f, 1f)).toFloat())
+            // horizon arc
+            drawArc(Color.White.copy(alpha = .08f), 180f, 180f, false, Offset(w * .12f, h * .16f), Size(w * .76f, h * 1.24f), style = Stroke(2f))
+            val c = Offset(cx, cy)
+            drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(listOf(d.color.copy(alpha = .55f), d.color.copy(alpha = .15f), Color.Transparent), c, h * .62f), h * .62f, c)
+            for (i in 0 until 16) {  // slow flare
+                val a = Math.toRadians((spin + i * 22.5).toDouble()).toFloat()
+                val r1 = h * .13f; val r2 = h * (.2f + .05f * ((i % 3) + pulse))
+                drawLine(d.color.copy(alpha = .35f), Offset(cx + r1 * kotlin.math.cos(a), cy + r1 * kotlin.math.sin(a)),
+                    Offset(cx + r2 * kotlin.math.cos(a), cy + r2 * kotlin.math.sin(a)), 4f, StrokeCap.Round)
+            }
+            drawCircle(lerp(d.color, Color.White, .6f), h * .07f, c)
+        }
+        Column(Modifier.align(if (d.landscape) Alignment.CenterStart else Alignment.Center).padding(horizontal = 24.dp), horizontalAlignment = if (d.landscape) Alignment.Start else Alignment.CenterHorizontally) {
+            Text(fmt("HH:mm", d.now), color = Color.White, fontSize = if (d.landscape) 140.sp else 110.sp, fontWeight = FontWeight.Thin,
+                style = Num, lineHeight = if (d.landscape) 140.sp else 110.sp)
+            Text(cap(fmt("EEEE d MMMM", d.now)), color = Color.White.copy(alpha = .75f), fontSize = 19.sp)
+        }
+    }
+}
+
+// ---- 4. Analog: a big dial
+
+@Composable
+private fun AnalogDial(now: Long, color: Color, modifier: Modifier, numerals: Boolean = true, minimal: Boolean = false) {
+    val x = hms(now)
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    Canvas(modifier) {
+        val r = size.minDimension / 2; val ctr = center
+        fun p(angleDeg: Float, k: Float): Offset {
+            val a = Math.toRadians(angleDeg - 90.0).toFloat()
+            return Offset(ctr.x + r * k * kotlin.math.cos(a), ctr.y + r * k * kotlin.math.sin(a))
+        }
+        if (!minimal) drawCircle(Color.White.copy(alpha = .06f), r)
+        for (i in 0 until 60) {
+            val long = i % 5 == 0
+            if (minimal && !long) continue
+            drawLine(Color.White.copy(alpha = if (long) .85f else .25f), p(i * 6f, if (long) (if (minimal) .8f else .86f) else .9f), p(i * 6f, .95f),
+                if (long) r * .022f else r * .01f, StrokeCap.Round)
+        }
+        if (numerals) for (n in 1..12) {
+            val lay = measurer.measure(n.toString(), TextStyle(color = Color.White, fontSize = (r * .13f / density).sp, fontWeight = FontWeight.SemiBold))
+            val c = p(n * 30f, .7f)
+            drawText(lay, topLeft = Offset(c.x - lay.size.width / 2f, c.y - lay.size.height / 2f))
+        }
+        fun hand(angle: Float, len: Float, w: Float, col: Color) = drawLine(col, p(angle + 180f, .08f), p(angle, len), w, StrokeCap.Round)
+        val h = (x.h % 12) + x.m / 60f
+        hand(h * 30f, .5f, r * .055f, Color.White)
+        hand((x.m + x.s / 60f) * 6f, .76f, r * .038f, Color.White)
+        hand(x.s * 6f, .86f, r * .014f, color)
+        drawCircle(color, r * .035f, ctr)
+        drawCircle(Color.Black, r * .012f, ctr)
+    }
+}
+
+@Composable
+private fun AnalogFace(d: FaceData) {
+    if (d.landscape) Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+        AnalogDial(d.now, d.color, Modifier.fillMaxHeight().aspectRatio(1f))
+        Spacer(Modifier.width(32.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(cap(fmt("EEEE", d.now)), color = d.color, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(fmt("d MMMM", d.now), color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Light)
+            EventList(d, 2)
+        }
+    } else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(22.dp)) {
+        AnalogDial(d.now, d.color, Modifier.fillMaxWidth(.92f).aspectRatio(1f))
+        Text(cap(fmt("EEEE d MMMM", d.now)), color = Color.White.copy(alpha = .8f), fontSize = 20.sp)
+    }
+}
+
+// ---- 5. Flip: real split-flap cards
+
+@Composable
+private fun FlipDigit(ch: Char, w: Dp, h: Dp, color: Color) {
+    var shown by remember { mutableStateOf(ch) }
+    var prev by remember { mutableStateOf(ch) }
+    val k = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(ch) {
+        if (ch != shown) { prev = shown; shown = ch; k.snapTo(0f); k.animateTo(1f, tween(620, easing = FastOutSlowInEasing)) }
+    }
+    val card = Color(0xFF1C1C1F)
+    val fs = (h.value * .78f).sp
+    @Composable
+    fun half(c: Char, top: Boolean, mod: Modifier) = Box(mod.size(w, h / 2).clip(RoundedCornerShape(
+        topStart = if (top) 14.dp else 0.dp, topEnd = if (top) 14.dp else 0.dp, bottomStart = if (top) 0.dp else 14.dp, bottomEnd = if (top) 0.dp else 14.dp,
+    )).background(if (top) card else lerp(card, Color.Black, .15f))) {
+        Box(Modifier.requiredSize(w, h).offset(y = if (top) h / 4 else -h / 4), contentAlignment = Alignment.Center) {
+            Text("$c", color = color, fontSize = fs, fontWeight = FontWeight.Bold, style = Num, lineHeight = fs)
+        }
+    }
+    val p = k.value
+    Box(Modifier.size(w, h)) {
+        Column {
+            half(shown, true, Modifier)                 // new top, revealed under the falling flap
+            Spacer(Modifier.height(0.dp))
+            half(if (p < .5f) prev else shown, false, Modifier)  // old bottom until the flap lands
+        }
+        if (p < .5f) half(prev, true, Modifier.graphicsLayer {   // old top falls
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(.5f, 1f); rotationX = -180f * p; cameraDistance = 14f * density
+        })
+        else half(shown, false, Modifier.offset(y = h / 2).graphicsLayer {  // new bottom lands
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(.5f, 0f); rotationX = 180f * (1f - p); cameraDistance = 14f * density
+        })
+        Box(Modifier.align(Alignment.Center).fillMaxWidth().height(2.dp).background(Color.Black.copy(alpha = .7f)))
+    }
+}
+
+@Composable
+private fun FlipFace(d: FaceData) {
+    val t = fmt("HHmmss", d.now)
+    val big = if (d.landscape) 150.dp else 120.dp
+    val w = big * .72f
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlipDigit(t[0], w, big, d.color); FlipDigit(t[1], w, big, d.color)
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { repeat(2) { Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(Color.White.copy(alpha = .5f))) } }
+            FlipDigit(t[2], w, big, d.color); FlipDigit(t[3], w, big, d.color)
+            if (d.landscape) { Spacer(Modifier.width(6.dp)); FlipDigit(t[4], w * .5f, big * .5f, Color.White.copy(alpha = .7f)); FlipDigit(t[5], w * .5f, big * .5f, Color.White.copy(alpha = .7f)) }
+        }
+        Text(cap(fmt("EEEE d MMMM", d.now)), color = Color.White.copy(alpha = .7f), fontSize = 19.sp)
+    }
+}
+
+// ---- 6. Words: the time written in French, letters light up
+
+private val WordGrid = listOf("ILNESTODEUX", "QUATRETROIS", "NEUFUNESEPT", "HUITSIXCINQ", "MIDIXMINUIT", "ONZERHEURES", "MOINSOLEDIX", "ETRQUARTPMD", "VINGT-CINQU", "ETSDEMIEPAM")
+
+private fun wordCells(h24: Int, m: Int): Set<Pair<Int, Int>> {
+    val on = HashSet<Pair<Int, Int>>()
+    fun w(r: Int, c: Int, len: Int) { for (i in c until c + len) on += r to i }
+    val m5 = m / 5 * 5
+    val h = (if (m5 > 30) h24 + 1 else h24) % 24
+    w(0, 0, 2); w(0, 3, 3)                                             // IL EST
+    when (h) {
+        0 -> w(4, 5, 6); 12 -> w(4, 0, 4)                              // MINUIT / MIDI
+        else -> when (h % 12) {
+            1 -> w(2, 4, 3); 2 -> w(0, 7, 4); 3 -> w(1, 6, 5); 4 -> w(1, 0, 6); 5 -> w(3, 7, 4); 6 -> w(3, 4, 3)
+            7 -> w(2, 7, 4); 8 -> w(3, 0, 4); 9 -> w(2, 0, 4); 10 -> w(4, 2, 3); 11 -> w(5, 0, 4)
+        }
+    }
+    if (h != 0 && h != 12) { if (h % 12 == 1) w(5, 5, 5) else w(5, 5, 6) }   // HEURE / HEURES
+    when (m5) {
+        5 -> w(8, 6, 4); 10 -> w(6, 8, 3); 15 -> { w(7, 0, 2); w(7, 3, 5) }; 20 -> w(8, 0, 5); 25 -> w(8, 0, 10)
+        30 -> { w(9, 0, 2); w(9, 3, 5) }; 35 -> { w(6, 0, 5); w(8, 0, 10) }; 40 -> { w(6, 0, 5); w(8, 0, 5) }
+        45 -> { w(6, 0, 5); w(6, 6, 2); w(7, 3, 5) }; 50 -> { w(6, 0, 5); w(6, 8, 3) }; 55 -> { w(6, 0, 5); w(8, 6, 4) }
+    }
+    return on
+}
+
+@Composable
+private fun WordFace(d: FaceData) {
+    val x = hms(d.now)
+    val lit = remember(x.h, x.m / 5) { wordCells(x.h, x.m) }
+    val cell = if (d.landscape) 26.dp else 30.dp
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Box {
+            Column {
+                WordGrid.forEachIndexed { r, row ->
+                    Row {
+                        row.forEachIndexed { c, ch ->
+                            val on = (r to c) in lit
+                            val a by animateFloatAsState(if (on) 1f else 0f, tween(700), label = "wd")
+                            Box(Modifier.size(cell), contentAlignment = Alignment.Center) {
+                                Text("$ch", fontSize = (cell.value * .62f).sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                                    color = lerp(Color.White.copy(alpha = .14f), d.color, a),
+                                    style = TextStyle(shadow = androidx.compose.ui.graphics.Shadow(d.color.copy(alpha = .8f * a), Offset.Zero, 18f * a)))
+                            }
                         }
                     }
                 }
             }
         }
-    }
-    if (landscape) Row(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp)) {
-        Column(Modifier.weight(1.1f).fillMaxHeight()) {
-            clocks(Modifier.weight(1f).fillMaxWidth())
-            MiniPlayer(pb, cover)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {  // + 0…4 minutes
+            repeat(4) { i -> Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(if (i < x.m % 5) d.color else Color.White.copy(alpha = .15f))) }
         }
-        Spacer(Modifier.width(32.dp))
-        agenda(Modifier.weight(.8f).fillMaxHeight())
-    } else Column(Modifier.fillMaxSize().padding(top = 24.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        clocks(Modifier.fillMaxWidth().height(260.dp))
-        agenda(Modifier.weight(1f).fillMaxWidth())
-        MiniPlayer(pb, cover)
     }
 }
 
-// ---- clock designs
+// ---- 7. Day: big time, the week, and today's timeline with the events
 
 @Composable
-private fun BigClock(now: Long, landscape: Boolean) {
-    val fr = java.util.Locale.FRANCE
-    Column {
-        Text(java.text.SimpleDateFormat("HH:mm", fr).format(java.util.Date(now)), color = Color.White,
-            fontSize = if (landscape) 118.sp else 100.sp, fontWeight = FontWeight.Light, style = Num, lineHeight = if (landscape) 118.sp else 100.sp)
-        Text(java.text.SimpleDateFormat("EEEE d MMMM", fr).format(java.util.Date(now)).replaceFirstChar { it.uppercase() },
-            color = Color.White.copy(alpha = .7f), fontSize = 21.sp)
-    }
-}
-
-/** Split-flap: every digit is a card; a new digit rolls in from the top, the old one leaves through the bottom. */
-@Composable
-private fun FlipClock(now: Long) {
-    val t = java.text.SimpleDateFormat("HHmmss", java.util.Locale.FRANCE).format(java.util.Date(now))
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(0, 1, -1, 2, 3, -1, 4, 5).forEach { i ->
-            if (i < 0) Text(":", color = Color.White.copy(alpha = .5f), fontSize = 40.sp, fontWeight = FontWeight.Bold)
-            else {
-                val small = i >= 4
-                Box(
-                    Modifier.size(if (small) 40.dp else 62.dp, if (small) 58.dp else 88.dp).clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = .1f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    androidx.compose.animation.AnimatedContent(
-                        t[i], label = "flip",
-                        transitionSpec = {
-                            (androidx.compose.animation.slideInVertically(tween(420, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(300))) togetherWith
-                                (androidx.compose.animation.slideOutVertically(tween(420, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(300)))
-                        },
-                    ) { ch -> Text("$ch", color = Color.White, fontSize = if (small) 34.sp else 56.sp, fontWeight = FontWeight.SemiBold, style = Num) }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.Black.copy(alpha = .45f)))
-                }
+private fun DayFace(d: FaceData) {
+    val x = hms(d.now)
+    val c0 = cal(d.now).apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }
+    val day0 = c0.timeInMillis
+    val today = d.events.filter { !it.allDay && it.start < day0 + 86_400_000L && it.end > day0 }
+    val fromH = 7f; val toH = 24f
+    val content: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(fmt("HH:mm", d.now), color = Color.White, fontSize = 72.sp, fontWeight = FontWeight.Medium, style = Num, lineHeight = 72.sp)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.padding(bottom = 10.dp)) {
+                Text(cap(fmt("EEEE", d.now)), color = d.color, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(fmt("d MMMM", d.now), color = Color.White.copy(alpha = .7f), fontSize = 15.sp)
             }
         }
+        // the week: today highlighted, a dot when a day has something
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            val wk = cal(day0).apply { add(java.util.Calendar.DAY_OF_YEAR, -((get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7)) }
+            repeat(7) {
+                val t = wk.timeInMillis
+                val isToday = t == day0
+                val has = d.events.any { e -> e.start < t + 86_400_000L && e.end > t }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(40.dp)) {
+                    Text(fmt("EEEEE", t).uppercase(), color = Color.White.copy(alpha = .45f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Box(Modifier.size(34.dp).clip(RoundedCornerShape(17.dp)).background(if (isToday) d.color else Color.Transparent), contentAlignment = Alignment.Center) {
+                        Text(fmt("d", t), color = if (isToday) Color.Black else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, style = Num)
+                    }
+                    Box(Modifier.size(4.dp).clip(RoundedCornerShape(2.dp)).background(if (has) Color.White.copy(alpha = .6f) else Color.Transparent))
+                }
+                wk.add(java.util.Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+        // today's timeline
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        Canvas(Modifier.fillMaxWidth().height(110.dp)) {
+            val w = size.width
+            fun xOf(hour: Float) = w * ((hour - fromH) / (toH - fromH)).coerceIn(0f, 1f)
+            val barY = size.height - 26.dp.toPx()
+            drawLine(Color.White.copy(alpha = .15f), Offset(0f, barY), Offset(w, barY), 2f)
+            for (hh in fromH.toInt()..toH.toInt() step 3) {
+                val xx = xOf(hh.toFloat())
+                drawLine(Color.White.copy(alpha = .25f), Offset(xx, barY - 6f), Offset(xx, barY + 6f), 2f)
+                val lay = measurer.measure("${hh % 24}h", TextStyle(color = Color.White.copy(alpha = .4f), fontSize = 11.sp))
+                drawText(lay, topLeft = Offset((xx - lay.size.width / 2f).coerceIn(0f, w - lay.size.width), barY + 10f))
+            }
+            today.forEachIndexed { i, e ->
+                val s = ((e.start - day0) / 3_600_000f); val en = ((e.end - day0) / 3_600_000f)
+                val x1 = xOf(s); val x2 = maxOf(xOf(en), x1 + 10f)
+                val top = 6f + (i % 2) * 36.dp.toPx()
+                val col = if (e.color != 0) Color(e.color) else d.color
+                drawRoundRect(col.copy(alpha = if (e.end < d.now) .35f else .85f), Offset(x1, top), Size(x2 - x1, 30.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(10f))
+                val lay = measurer.measure(e.title, TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, constraints = androidx.compose.ui.unit.Constraints(maxWidth = (x2 - x1 - 12f).toInt().coerceAtLeast(1)))
+                drawText(lay, topLeft = Offset(x1 + 6f, top + (30.dp.toPx() - lay.size.height) / 2f))
+            }
+            val nx = xOf(x.hf)
+            drawLine(d.color, Offset(nx, 0f), Offset(nx, barY), 3f, StrokeCap.Round)
+            drawCircle(d.color, 7f, Offset(nx, barY))
+        }
+        if (!d.calOk) Text("Afficher mon agenda", color = d.color, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { d.askCal() })
+        else if (today.isEmpty()) Text("Journée libre", color = Color.White.copy(alpha = .45f), fontSize = 14.sp)
+    }
+    if (d.landscape) Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1.4f), verticalArrangement = Arrangement.spacedBy(14.dp)) { content() }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) { EventList(d, 3); MiniPlayer(d.pb, d.cover) }
+    } else Column(Modifier.fillMaxSize().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
+        content()
+        EventList(d, 2)
+        MiniPlayer(d.pb, d.cover)
     }
 }
 
-/** Analog, with a second hand that sweeps smoothly and the cover's colour on it. */
-@Composable
-private fun AnalogClock(now: Long, accent: Color) {
-    val c = java.util.Calendar.getInstance().apply { timeInMillis = now }
-    val ms = c.get(java.util.Calendar.MILLISECOND)
-    val sec = c.get(java.util.Calendar.SECOND) + ms / 1000f
-    val min = c.get(java.util.Calendar.MINUTE) + sec / 60f
-    val hr = c.get(java.util.Calendar.HOUR) + min / 60f
-    val hand = lerp(accent, Color.White, .25f)
-    Canvas(Modifier.size(230.dp)) {
-        val r = size.minDimension / 2; val ctr = Offset(size.width / 2, size.height / 2)
-        drawCircle(Color.White.copy(alpha = .06f), r)
-        for (i in 0 until 60) {
-            val a = Math.toRadians(i * 6.0 - 90).toFloat()
-            val long = i % 5 == 0
-            val r1 = r * (if (long) .82f else .88f)
-            drawLine(Color.White.copy(alpha = if (long) .8f else .25f), Offset(ctr.x + r1 * kotlin.math.cos(a), ctr.y + r1 * kotlin.math.sin(a)),
-                Offset(ctr.x + r * .93f * kotlin.math.cos(a), ctr.y + r * .93f * kotlin.math.sin(a)), if (long) 5f else 2.5f, StrokeCap.Round)
-        }
-        fun h(angle: Float, len: Float, w: Float, col: Color) {
-            val a = Math.toRadians(angle - 90.0).toFloat()
-            drawLine(col, Offset(ctr.x - r * .08f * kotlin.math.cos(a), ctr.y - r * .08f * kotlin.math.sin(a)),
-                Offset(ctr.x + r * len * kotlin.math.cos(a), ctr.y + r * len * kotlin.math.sin(a)), w, StrokeCap.Round)
-        }
-        h(hr * 30f, .5f, 12f, Color.White)
-        h(min * 6f, .72f, 8f, Color.White)
-        h(sec * 6f, .8f, 3.5f, hand)
-        drawCircle(hand, 7f, ctr)
-    }
-}
+// ---- 8. Orbit: hours, minutes and seconds as planets
 
-/** Time in the middle; a dot orbits for the seconds, the ring fills with the minute. */
 @Composable
-private fun OrbitClock(now: Long, accent: Color) {
-    val c = java.util.Calendar.getInstance().apply { timeInMillis = now }
-    val sec = c.get(java.util.Calendar.SECOND) + c.get(java.util.Calendar.MILLISECOND) / 1000f
-    val col = lerp(accent, Color.White, .3f)
-    Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val r = size.minDimension / 2 * .86f; val ctr = Offset(size.width / 2, size.height / 2)
-            drawCircle(Color.White.copy(alpha = .1f), r, ctr, style = Stroke(6f))
-            drawArc(col, -90f, 360f * sec / 60f, false, Offset(ctr.x - r, ctr.y - r), Size(r * 2, r * 2), style = Stroke(6f, cap = StrokeCap.Round))
-            val a = Math.toRadians(sec * 6.0 - 90).toFloat()
-            val p = Offset(ctr.x + r * kotlin.math.cos(a), ctr.y + r * kotlin.math.sin(a))
-            drawCircle(col.copy(alpha = .35f), 18f, p)
-            drawCircle(Color.White, 9f, p)
+private fun OrbitFace(d: FaceData) {
+    val x = hms(d.now)
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxHeight().aspectRatio(1f)) {
+            val r = size.minDimension / 2; val c = center
+            fun orbit(k: Float, frac: Float, dot: Float, col: Color, trail: Boolean) {
+                val rr = r * k
+                drawCircle(Color.White.copy(alpha = .08f), rr, c, style = Stroke(2f))
+                if (trail) drawArc(col.copy(alpha = .5f), -90f, 360f * frac, false, Offset(c.x - rr, c.y - rr), Size(rr * 2, rr * 2), style = Stroke(4f, cap = StrokeCap.Round))
+                val a = Math.toRadians(frac * 360.0 - 90).toFloat()
+                val p = Offset(c.x + rr * kotlin.math.cos(a), c.y + rr * kotlin.math.sin(a))
+                drawCircle(col.copy(alpha = .25f), dot * 2.2f, p)
+                drawCircle(col, dot, p)
+            }
+            orbit(.95f, x.s / 60f, r * .03f, Color.White, true)
+            orbit(.75f, (x.m + x.s / 60f) / 60f, r * .045f, d.color, true)
+            orbit(.55f, ((x.h % 12) + x.m / 60f) / 12f, r * .06f, lerp(d.color, Color.White, .4f), false)
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE).format(java.util.Date(now)), color = Color.White,
-                fontSize = 54.sp, fontWeight = FontWeight.Medium, style = Num)
-            Text(java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.FRANCE).format(java.util.Date(now)), color = Color.White.copy(alpha = .6f), fontSize = 15.sp)
+            Text(fmt("HH:mm", d.now), color = Color.White, fontSize = 52.sp, fontWeight = FontWeight.Medium, style = Num)
+            Text(cap(fmt("EEE d MMM", d.now)), color = Color.White.copy(alpha = .6f), fontSize = 15.sp)
         }
+    }
+}
+
+// ---- 9. Minimal: a calm dial, one colour for the seconds, nothing else
+
+@Composable
+private fun MinimalFace(d: FaceData) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        AnalogDial(d.now, d.color, if (d.landscape) Modifier.weight(1f).aspectRatio(1f) else Modifier.fillMaxWidth(.85f).aspectRatio(1f), numerals = false, minimal = true)
+        Text(fmt("d", d.now) + " · " + fmt("EEE", d.now).uppercase(), color = Color.White.copy(alpha = .55f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 3.sp)
     }
 }
 
 private fun evWhen(e: Ev, now: Long): String {
-    val fr = java.util.Locale.FRANCE
-    val d = java.util.Calendar.getInstance().apply { timeInMillis = e.start }
-    val today = java.util.Calendar.getInstance().apply { timeInMillis = now }
+    val d = cal(e.start)
+    val today = cal(now)
     val sameDay = d.get(java.util.Calendar.DAY_OF_YEAR) == today.get(java.util.Calendar.DAY_OF_YEAR) && d.get(java.util.Calendar.YEAR) == today.get(java.util.Calendar.YEAR)
     today.add(java.util.Calendar.DAY_OF_YEAR, 1)
     val tomorrow = d.get(java.util.Calendar.DAY_OF_YEAR) == today.get(java.util.Calendar.DAY_OF_YEAR)
-    val dayTxt = when { sameDay -> "Aujourd'hui"; tomorrow -> "Demain"; else -> java.text.SimpleDateFormat("EEEE d", fr).format(java.util.Date(e.start)).replaceFirstChar { it.uppercase() } }
-    return if (e.allDay) "$dayTxt · toute la journée" else dayTxt + " · " + java.text.SimpleDateFormat("HH:mm", fr).format(java.util.Date(e.start))
+    val dayTxt = when { sameDay -> "Aujourd'hui"; tomorrow -> "Demain"; else -> cap(fmt("EEEE d", e.start)) }
+    return when {
+        e.allDay -> "$dayTxt · toute la journée"
+        e.start <= now -> "En cours · jusqu'à " + fmt("HH:mm", e.end)
+        else -> dayTxt + " · " + fmt("HH:mm", e.start)
+    }
 }
 
 @Composable
-private fun MonthGrid(now: Long) {
-    val cal = java.util.Calendar.getInstance(java.util.Locale.FRANCE).apply { timeInMillis = now }
-    val today = cal.get(java.util.Calendar.DAY_OF_MONTH)
-    val month = java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.FRANCE).format(java.util.Date(now)).replaceFirstChar { it.uppercase() }
-    cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
-    val lead = (cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7  // Monday first
-    val days = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
-    Column(Modifier.widthIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(month, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 4.dp))
-        Row { listOf("L", "M", "M", "J", "V", "S", "D").forEach { Text(it, color = Color.White.copy(alpha = .45f), fontSize = 12.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center) } }
-        // always 6 rows: the block never changes height from one month to the next
-        for (row in 0 until 6) Row {
+private fun MonthGrid(now: Long, color: Color = Color.White, compact: Boolean = false) {
+    val c = java.util.Calendar.getInstance(fr).apply { timeInMillis = now }
+    val today = c.get(java.util.Calendar.DAY_OF_MONTH)
+    c.set(java.util.Calendar.DAY_OF_MONTH, 1)
+    val lead = (c.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7  // Monday first
+    val days = c.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+    val rowH = if (compact) 22.dp else 28.dp
+    Column(Modifier.widthIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Row { listOf("L", "M", "M", "J", "V", "S", "D").forEach { Text(it, color = Color.White.copy(alpha = .4f), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center) } }
+        for (row in 0 until 6) Row {   // always 6 rows: the block never changes height
             for (col in 0 until 7) {
                 val d = row * 7 + col - lead + 1
-                Box(Modifier.weight(1f).height(28.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.weight(1f).height(rowH), contentAlignment = Alignment.Center) {
                     if (d in 1..days) {
-                        if (d == today) Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).background(Color.White))
-                        Text("$d", color = if (d == today) Color.Black else Color.White.copy(alpha = if (d < today) .4f else .85f),
-                            fontSize = 13.sp, fontWeight = if (d == today) FontWeight.Bold else FontWeight.Normal, style = Num)
+                        if (d == today) Box(Modifier.size(rowH).clip(RoundedCornerShape(rowH / 2)).background(color))
+                        Text("$d", color = if (d == today) Color.Black else Color.White.copy(alpha = if (d < today) .35f else .85f),
+                            fontSize = if (compact) 11.sp else 13.sp, fontWeight = if (d == today) FontWeight.Bold else FontWeight.Normal, style = Num)
                     }
                 }
             }
@@ -2094,6 +2435,16 @@ private fun WidgetScreen(close: () -> Unit) {
                 else if (!placed) Text("Touche une fois le widget sur l'écran d'accueil : l'app saura où il est et découpera le bon morceau de ton fond.", color = Color(0xFFFFB340), fontSize = 13.sp)
                 else Text("Si tu déplaces le widget ou changes de fond, touche-le une fois pour le recaler.", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
             }
+        }
+        Section("Mise à jour instantanée") {
+            var granted by remember { mutableStateOf(MediaWatcher.granted(ctx)) }
+            androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { granted = MediaWatcher.granted(ctx); onPauseOrDispose { } }
+            Text(
+                if (granted) "Activée : le widget suit Spotify tout seul (lancement, nouveau titre, pause), même app fermée."
+                else "Pour que le widget suive Spotify tout seul quand tu le lances sur le téléphone, autorise l'accès aux notifications d'Island Music (seulement pour lire ce que joue Spotify).",
+                color = if (granted) Color.White.copy(alpha = .6f) else Color(0xFFFFB340), fontSize = 13.sp,
+            )
+            if (!granted) Pill("Autoriser", Color.White, Color.Black) { MediaWatcher.openSettings(ctx) }
         }
         Pill("Ajouter à l'écran d'accueil", Green, Color.Black, modifier = Modifier.fillMaxWidth()) {
             val mgr = android.appwidget.AppWidgetManager.getInstance(ctx)
