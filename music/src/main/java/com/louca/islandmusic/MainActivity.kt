@@ -2328,8 +2328,9 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
-    val cur = sessions.firstOrNull { it.id == look.claudeSession }
-    var mode by remember(look.claudeSession) { mutableStateOf(if (isNew || cur?.chat == true) "chat" else "code") }
+    // the conversation shown: the pinned one, or the most recent in automatic mode
+    val cur = if (look.claudeSession.isBlank()) sessions.firstOrNull() else sessions.firstOrNull { it.id == look.claudeSession }
+    var mode by remember(look.claudeSession, cur?.id) { mutableStateOf(if (cur?.chat == false) "code" else "chat") }
     var expanded by remember { mutableStateOf(setOf<Int>()) }
     LaunchedEffect(Unit) { Pc.refreshSessions() }
     LaunchedEffect(running) { while (running) { delay(1500); Pc.pollClaude() } }
