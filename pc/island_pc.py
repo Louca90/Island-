@@ -509,10 +509,40 @@ def start_apps():
 _icon_cache = {}
 
 
+ICON_DIR = os.path.join(HERE, "icons")
+_icon_lock = threading.Lock()
+
+
 def shell_icon_png(parsing_name: str, size: int = 96):
-    """PNG of the icon Windows itself shows for an exe, a shortcut, a folder or a Start-menu app (shell:AppsFolder\\…)."""
+    """PNG of the icon Windows shows for an exe, a shortcut, a folder or a Start-menu app.
+    Extracted in a separate little process, one at a time, and kept on disk: the Windows calls involved
+    can crash a process, and then only that helper dies — never Island PC."""
     if parsing_name in _icon_cache:
         return _icon_cache[parsing_name]
+    import hashlib
+    os.makedirs(ICON_DIR, exist_ok=True)
+    key = hashlib.sha1(parsing_name.lower().encode("utf-8")).hexdigest()[:20]
+    out, miss = os.path.join(ICON_DIR, key + ".png"), os.path.join(ICON_DIR, key + ".none")
+    with _icon_lock:
+        if parsing_name in _icon_cache:
+            return _icon_cache[parsing_name]
+        if not os.path.exists(out) and not (os.path.exists(miss) and time.time() - os.path.getmtime(miss) < 86400):
+            cmd = [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)]) + ["--icon", parsing_name, out, str(size)]
+            env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI", "_MEI"))}
+            env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+            try:
+                subprocess.run(cmd, timeout=25, env=env, creationflags=0x08000000, capture_output=True)
+            except Exception as e:
+                log(f"icon helper {parsing_name}: {e}")
+            if not os.path.exists(out):
+                open(miss, "w").close()
+        png = open(out, "rb").read() if os.path.exists(out) else None
+        _icon_cache[parsing_name] = png
+        return png
+
+
+def extract_icon(parsing_name: str, out_path: str, size: int = 96):
+    """Runs in the helper process (IslandPC.exe --icon …): the risky Windows calls, then exits."""
     png = None
     try:
         _com()
@@ -571,8 +601,11 @@ def shell_icon_png(parsing_name: str, size: int = 96):
         png = out.getvalue()
     except Exception as e:
         log(f"icon {parsing_name}: {e}")
-    _icon_cache[parsing_name] = png
-    return png
+    if png:
+        tmp = out_path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(png)
+        os.replace(tmp, out_path)
 
 
 def default_browser_exe():
@@ -1164,6 +1197,12 @@ def discovery_forever():
 
 
 def main():
+    if "--icon" in sys.argv:  # icon helper: extract one icon, write it, quit
+        i = sys.argv.index("--icon")
+        try:
+            extract_icon(sys.argv[i + 1], sys.argv[i + 2], int(sys.argv[i + 3]) if len(sys.argv) > i + 3 else 96)
+        finally:
+            os._exit(0)
     try:
         server = Server(("0.0.0.0", PORT), H)
     except OSError:
