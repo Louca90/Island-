@@ -1770,6 +1770,8 @@ private fun SettingsScreen(close: () -> Unit) {
                     Text("${pcName.ifBlank { "PC" }} · ${if (pcOnline == true) "connecté" else "hors ligne"}", color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
                 }
                 Hint("$pcAddr · Island PC ${pcVersion.ifBlank { "?" }}" + (if (pcUpd.isNotBlank()) " · $pcUpd" else "") + " · se met à jour tout seul")
+                val stt by Pc.stats.collectAsState()
+                if (stt != null && !stt!!.sensors) Hint("Températures et charge du GPU : lance LibreHardwareMonitor sur le PC en administrateur, avec Options › Remote Web Server activé (port 8085).")
                 Section("Boutons : colonnes") { Chips(listOf("3" to "3", "4" to "4", "5" to "5"), "${look.cols}") { Pc.setLook(look.copy(cols = it.toInt())) } }
                 Section("Boutons : style") { Chips(listOf("tile" to "Pastel", "solid" to "Plein", "outline" to "Contour"), look.style) { Pc.setLook(look.copy(style = it)) } }
                 Section("Claude : taille du texte") {
@@ -1788,6 +1790,37 @@ private fun SettingsScreen(close: () -> Unit) {
                     Pill("Changer de PC", Color(0x33FF453A), Color(0xFFFF6B6B), modifier = Modifier.weight(1f)) { Pc.forget(); close(); AppUi.goPage.value = 2 }
                 }
             }
+        }
+
+        SettingsGroup("Allumer le PC à distance", MIcons.Rounded.PowerSettingsNew) {
+            var relayOn by remember { mutableStateOf(RelayService.enabled(ctx)) }
+            val ra by Wol.relayAddr.collectAsState()
+            val rc by Wol.relayCode.collectAsState()
+            var addrT by remember { mutableStateOf(ra) }
+            var codeT by remember { mutableStateOf(rc) }
+            val mac = remember(resumed) { Wol.mac(ctx) }
+            Hint(if (mac.isNotBlank()) "Adresse du PC : $mac" else "L'adresse du PC est apprise à la première connexion au PC allumé.")
+            Text("Ce téléphone-ci est le relais", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            SwitchRow("Servir de relais", "à activer sur le tel qui reste à la maison, branché et sur le Wi-Fi", relayOn) { on ->
+                relayOn = on; RelayService.set(ctx, on)
+                if (on) runCatching {
+                    ctx.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
+                }
+            }
+            if (relayOn) Hint("Code du relais : ${RelayService.code(ctx)} · Installe Tailscale sur ce tel et note son adresse Tailscale (100.x.x.x).")
+            Text("Ce téléphone allume le PC via le relais", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+            OutlinedTextField(addrT, { addrT = it.trim() }, singleLine = true, label = { Text("Adresse Tailscale du relais") }, placeholder = { Text("100.x.x.x") },
+                shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White))
+            OutlinedTextField(codeT, { codeT = it.filter(Char::isDigit).take(6) }, singleLine = true, label = { Text("Code du relais") },
+                shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Pill("Enregistrer", Color.White.copy(alpha = .1f), Color.White) { Wol.saveRelay(ctx, addrT, codeT); toast(ctx, "Relais enregistré") }
+                if (mac.isNotBlank()) Pill("Allumer le PC", Color.White, Color.Black) { scope.launch { Wol.wake(ctx) } }
+            }
+            val ws by Wol.state.collectAsState()
+            if (ws.isNotBlank()) Hint(ws)
         }
 
         SettingsGroup("Widget", MIcons.Rounded.Apps) {
@@ -1876,6 +1909,7 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
     LaunchedEffect(addr, look.claudeSession) {
         while (true) { if (Pc.online.value == true) Pc.refreshClaude(); delay(1500) }
     }
+    LaunchedEffect(addr) { while (true) { if (Pc.online.value == true) Pc.refreshStats(); delay(2000) } }
     // setup only if never connected (or wrong code); a drop after that just shows "reconnecting"
     if (!Pc.configured || (online == false && !wasOnline)) {
         PcSetup(online == false && Pc.configured); return
@@ -1912,6 +1946,7 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             header()
             Reconnecting(online == false)
+            StatsRow()
             deck(Modifier.weight(1f))
         }
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1921,9 +1956,56 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
     } else Column(Modifier.fillMaxSize().padding(top = 16.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         header()
         Reconnecting(online == false)
+        StatsRow()
         MiniPlayer(pb, cover)
         deck(Modifier.heightIn(max = if (editing) 420.dp else 270.dp))
         ClaudeFeed(Modifier.weight(1f))
+    }
+}
+
+/** CPU · GPU · RAM as small rings, with temperatures when the PC can read them. */
+@Composable
+private fun StatsRow() {
+    val st by Pc.stats.collectAsState()
+    val s = st ?: return
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Gauge("CPU", s.cpu, s.cpuTemp?.let { "${it.toInt()}°" }, Modifier.weight(1f))
+        Gauge("GPU", s.gpu, s.gpuTemp?.let { "${it.toInt()}°" }, Modifier.weight(1f))
+        Gauge("RAM", s.ram, "${"%.1f".format(s.ramUsed)}/${s.ramTotal.toInt()} Go", Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun Gauge(label: String, pct: Float?, sub: String?, modifier: Modifier) {
+    val v by animateFloatAsState((pct ?: 0f) / 100f, tween(700), label = "g")
+    val col = when { (pct ?: 0f) > 85f -> Color(0xFFFF453A); (pct ?: 0f) > 60f -> Color(0xFFFF9F0A); else -> Green }
+    Row(modifier.clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = .07f)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = 4.dp.toPx()
+                drawArc(Color.White.copy(alpha = .12f), 135f, 270f, false, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), style = Stroke(w, cap = StrokeCap.Round))
+                if (pct != null) drawArc(col, 135f, 270f * v, false, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), style = Stroke(w, cap = StrokeCap.Round))
+            }
+            Text(if (pct != null) "${pct.toInt()}" else "–", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, style = Num)
+        }
+        Spacer(Modifier.width(8.dp))
+        Column {
+            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(sub ?: "", color = Color.White.copy(alpha = .55f), fontSize = 11.sp, maxLines = 1, style = Num)
+        }
+    }
+}
+
+/** "Allumer le PC": Wake-on-LAN, through the relay phone left at home. */
+@Composable
+private fun WakeButton(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val st by Wol.state.collectAsState()
+    if (Wol.mac(ctx).isBlank()) return
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Pill("Allumer le PC", Color.White, Color.Black) { scope.launch { Wol.wake(ctx) } }
+        if (st.isNotBlank()) Text(st, color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
     }
 }
 
@@ -1937,6 +2019,7 @@ private fun Reconnecting(show: Boolean) {
                 Text("Changer", color = Color.White.copy(alpha = .7f), fontSize = 13.sp, modifier = Modifier.clickable { Pc.wasOnline.value = false })
             }
             if (err.isNotBlank()) Text(err, color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
+            WakeButton(Modifier.padding(top = 6.dp))
         }
     }
 }
@@ -1962,6 +2045,11 @@ private fun PcHeader(editing: Boolean, toggleEdit: () -> Unit, openSettings: () 
         else {
             RoundIcon("Modifier les boutons sur le PC", onClick = toggleEdit) { PencilIcon(Color.White, 18.dp) }
             RoundIcon("Volume des apps", onClick = openMixer) { SpeakerIcon(Color.White, 20.dp, 2) }
+            val sc = rememberCoroutineScope()
+            val cx = LocalContext.current
+            RoundIcon("Éteindre l'écran du PC", onClick = { sc.launch { if (Pc.screenOff()) toast(cx, "Écran du PC éteint") } }) {
+                androidx.compose.material3.Icon(MIcons.Rounded.DesktopAccessDisabled, null, tint = Color.White, modifier = Modifier.size(19.dp))
+            }
             RoundIcon("Réglages", onClick = openSettings) { GearIcon(Color.White, 20.dp) }
         }
     }
@@ -2280,17 +2368,56 @@ private fun mdLite(src: String): androidx.compose.ui.text.AnnotatedString = andr
 @Composable
 private fun SessionPicker(close: () -> Unit) {
     val sessions by Pc.sessions.collectAsState()
+    val projects by Pc.projects.collectAsState()
+    val root by Pc.projectsRoot.collectAsState()
     val look by Pc.look.collectAsState()
+    val err by Pc.claudeError.collectAsState()
     var tab by remember { mutableStateOf("all") }
-    LaunchedEffect(Unit) { while (true) { Pc.refreshSessions(); delay(4000) } }
+    var newName by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { Pc.refreshProjects(); while (true) { Pc.refreshSessions(); delay(4000) } }
+    fun startIn(project: String) {
+        Pc.setLook(look.copy(claudeSession = "new", claudeProject = project)); close(); PcUi.claudeFull.value = true
+    }
     Sheet(close) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Conversations", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Pill("＋ Nouvelle", Green, Color.Black) { Pc.setLook(look.copy(claudeSession = "new")); close(); PcUi.claudeFull.value = true }
+            Text("Claude", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Pill("＋ Discussion", Green, Color.Black) { startIn("") }
         }
-        Chips(listOf("all" to "Toutes", "chat" to "Discussions", "code" to "Code"), tab) { tab = it }
+        Chips(listOf("all" to "Conversations", "projects" to "Projets", "chat" to "Discussions"), tab) { tab = it }
+        if (tab == "projects") {
+            Text("Dossiers de ${root.ifBlank { "Louca" }} : choisis-en un pour y travailler avec Claude.", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(newName, { newName = it.take(60) }, singleLine = true, placeholder = { Text("Nouveau projet") },
+                    shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White))
+                Pill("Créer", Green, Color.Black, enabled = newName.isNotBlank()) {
+                    val n = newName.trim(); newName = ""
+                    scope.launch { Pc.createProject(n)?.let { startIn(it) } }
+                }
+            }
+            if (err.isNotBlank()) Text(err, color = Color(0xFFFF8A80), fontSize = 12.sp)
+            projects.forEach { pr ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = if (look.claudeProject == pr.name) .16f else .05f))
+                        .clickable { startIn(pr.name) }.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.Icon(MIcons.Rounded.Folder, null, tint = Color(0xFFFFD60A), modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(pr.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(agoFr(pr.last), color = Color.White.copy(alpha = .45f), fontSize = 12.sp)
+                    }
+                    Tap(44.dp, "Ouvrir ${pr.name} dans VS Code", { scope.launch { Pc.openProject(pr.name) } }) {
+                        androidx.compose.material3.Icon(MIcons.Rounded.Code, null, tint = Color.White.copy(alpha = .8f), modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+            return@Sheet
+        }
         SessionRow("Automatique", "suit la conversation la plus récente", look.claudeSession.isBlank(), false) { Pc.setLook(look.copy(claudeSession = "")); close() }
-        sessions.filter { tab == "all" || (tab == "chat") == it.chat }.forEach { c ->
+        sessions.filter { tab == "all" || it.chat }.forEach { c ->
             val sel = look.claudeSession == c.id
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = if (sel) .16f else .05f))
@@ -2302,7 +2429,7 @@ private fun SessionPicker(close: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text(c.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (c.preview.isNotBlank()) Text(c.preview, color = Color.White.copy(alpha = .6f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text((if (c.chat) "Discussion" else "Code · ${c.project}") + " · " + agoFr(c.mtime), color = Color.White.copy(alpha = .4f), fontSize = 12.sp)
+                    Text((if (c.chat) "Discussion" else "Projet ${c.project}") + " · " + agoFr(c.mtime), color = Color.White.copy(alpha = .4f), fontSize = 12.sp)
                 }
             }
         }
@@ -2331,7 +2458,9 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
     var draft by remember { mutableStateOf("") }
     // the conversation shown: the pinned one, or the most recent in automatic mode
     val cur = if (look.claudeSession.isBlank()) sessions.firstOrNull() else sessions.firstOrNull { it.id == look.claudeSession }
-    var mode by remember(look.claudeSession, cur?.id) { mutableStateOf(if (cur?.chat == false) "code" else "chat") }
+    var mode by remember(look.claudeSession, cur?.id, look.claudeProject) {
+        mutableStateOf(if ((isNew && look.claudeProject.isNotBlank()) || (!isNew && cur?.chat == false)) "code" else "chat")
+    }
     var expanded by remember { mutableStateOf(setOf<Int>()) }
     LaunchedEffect(Unit) { Pc.refreshSessions() }
     LaunchedEffect(running) { while (running) { delay(1500); Pc.pollClaude() } }
@@ -2343,7 +2472,7 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
             Box(Modifier.size(8.dp).graphicsLayer { alpha = if (live) pulse else .4f }.clip(RoundedCornerShape(4.dp)).background(if (live) Color(0xFFD97757) else Color.White))
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Choisir une conversation") { PcUi.sessions.value = true }) {
-                Text(when { isNew -> "Nouvelle discussion"; cur != null -> cur.title; else -> "Claude" + (if (title.isNotBlank()) " · $title" else "") },
+                Text(when { isNew && look.claudeProject.isNotBlank() -> "Nouveau · ${look.claudeProject}"; isNew -> "Nouvelle discussion"; cur != null -> cur.title; else -> "Claude" + (if (title.isNotBlank()) " · $title" else "") },
                     color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text((if (look.claudeSession.isBlank()) "la plus récente" else if (isNew) "écris ton premier message" else if (cur?.chat == true) "discussion" else "code · ${cur?.project ?: title}") + "  ▾",
                     color = Color.White.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1)
@@ -2484,6 +2613,7 @@ private fun PcSetup(failed: Boolean) {
         Text("Boutons façon Stream Deck, volume de chaque app, et ta session Claude Code en direct.", color = Color.White.copy(alpha = .6f), fontSize = 15.sp)
         val err by Pc.error.collectAsState()
         if (failed) Text(err.ifBlank { "Le PC ne répond pas : vérifie qu'Island PC tourne (icône près de l'horloge) et que vous êtes sur le même Wi-Fi." }, color = Color(0xFFFFB340), fontSize = 14.sp)
+        if (failed) WakeButton()
         StepCard("1", "Sur le PC, une seule fois", "Télécharge et lance IslandPC.exe. Il se met près de l'horloge et démarre avec Windows.") {
             Pill("Télécharger IslandPC.exe", Color.White, Color.Black) {
                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Louca90/Island-/releases/download/pc-latest/IslandPC.exe")))

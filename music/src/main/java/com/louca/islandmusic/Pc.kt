@@ -41,12 +41,15 @@ data class PcLook(
     val style: String = "tile",   // tile | solid | outline
     val claudeSize: Int = 14,
     val claudeTools: Boolean = true,
-    val claudeSession: String = "", // "" = the most recent one
+    val claudeSession: String = "", // "" = the most recent one, "new" = a new conversation
+    /** For a new conversation: the project folder it starts in ("" = a plain discussion). */
+    val claudeProject: String = "",
 )
 
 /** Talks to Island PC on the computer (same network, or Tailscale). */
 object Pc {
     private var prefs: android.content.SharedPreferences? = null
+    private var appCtx: Context? = null
     val address = MutableStateFlow("")
     val code = MutableStateFlow("")
     val online = MutableStateFlow<Boolean?>(null)
@@ -80,14 +83,16 @@ object Pc {
         pcName.value = p.getString("name", "") ?: ""
         look.value = PcLook(
             p.getInt("cols", 3), p.getString("style", "tile") ?: "tile", p.getInt("csize", 14),
-            p.getBoolean("ctools", true), p.getString("csession", "") ?: "",
+            p.getBoolean("ctools", true), p.getString("csession", "") ?: "", p.getString("cproject", "") ?: "",
         )
+        Wol.load(ctx)
+        appCtx = ctx.applicationContext
     }
 
     fun setLook(l: PcLook) {
         look.value = l
         prefs?.edit()?.putInt("cols", l.cols)?.putString("style", l.style)?.putInt("csize", l.claudeSize)
-            ?.putBoolean("ctools", l.claudeTools)?.putString("csession", l.claudeSession)?.apply()
+            ?.putBoolean("ctools", l.claudeTools)?.putString("csession", l.claudeSession)?.putString("cproject", l.claudeProject)?.apply()
     }
 
     val configured get() = address.value.isNotBlank() && code.value.isNotBlank()
@@ -181,6 +186,7 @@ object Pc {
             pcName.value = r.optString("name"); prefs?.edit()?.putString("name", pcName.value)?.apply()
             version.value = r.optString("version"); updateState.value = r.optString("update")
             if (r.has("claude")) claudeRunning.value = r.optBoolean("claude")
+            r.optJSONArray("macs")?.optString(0)?.takeIf { it.isNotBlank() }?.let { m -> appCtx?.let { if (Wol.mac(it) != m) Wol.saveMac(it, m) } }
             r.optJSONObject("states")?.let { j ->
                 if (System.currentTimeMillis() - lastToggle > 2500) {
                     val m = HashMap<String, Boolean>()
@@ -368,6 +374,44 @@ object Pc {
         }
     }
 
+    // ---- live stats
+
+    data class Stats(val cpu: Float, val ram: Float, val ramUsed: Float, val ramTotal: Float,
+                     val gpu: Float?, val cpuTemp: Float?, val gpuTemp: Float?, val sensors: Boolean)
+    val stats = MutableStateFlow<Stats?>(null)
+
+    suspend fun refreshStats() {
+        val r = req("GET", "/stats") ?: return
+        fun opt(k: String) = if (r.has(k) && !r.isNull(k)) r.optDouble(k).toFloat() else null
+        stats.value = Stats(r.optDouble("cpu").toFloat(), r.optDouble("ram").toFloat(), r.optDouble("ram_used").toFloat(),
+            r.optDouble("ram_total").toFloat(), opt("gpu_load"), opt("cpu_temp"), opt("gpu_temp"), r.optBoolean("sensors"))
+    }
+
+    suspend fun screenOff() = req("POST", "/screen/off", JSONObject()) != null
+
+    // ---- projects (folders in Louca on the PC)
+
+    data class Project(val name: String, val last: Long)
+    val projects = MutableStateFlow<List<Project>>(emptyList())
+    val projectsRoot = MutableStateFlow("")
+
+    suspend fun refreshProjects() {
+        val r = req("GET", "/projects") ?: return
+        projectsRoot.value = r.optString("root")
+        val a = r.optJSONArray("projects") ?: return
+        projects.value = (0 until a.length()).map { a.getJSONObject(it) }.map { Project(it.optString("name"), maxOf(it.optLong("used"), it.optLong("mtime"))) }
+    }
+
+    /** Creates the folder and returns its (cleaned) name, or null + [claudeError]. */
+    suspend fun createProject(name: String): String? {
+        val r = req("POST", "/projects", JSONObject().put("name", name)) ?: return null
+        if (!r.optBoolean("ok")) { claudeError.value = r.optString("error"); return null }
+        refreshProjects()
+        return r.optString("name")
+    }
+
+    suspend fun openProject(name: String) = req("POST", "/projects/open", JSONObject().put("name", name)) != null
+
     // ---- talking to Claude (Claude Code on the PC answers; the feed shows it live)
 
     val claudeRunning = MutableStateFlow(false)
@@ -379,7 +423,8 @@ object Pc {
     suspend fun sendClaude(text: String, session: String, mode: String): Boolean {
         claudeError.value = ""
         pendingPrompt.value = text
-        val r = req("POST", "/claude/send", JSONObject().put("text", text).put("session", session).put("mode", mode), timeout = 15000)
+        val proj = if (session.isBlank()) look.value.claudeProject else ""
+        val r = req("POST", "/claude/send", JSONObject().put("text", text).put("session", session).put("mode", mode).put("project", proj), timeout = 15000)
         if (r == null || !r.optBoolean("ok", true)) {
             claudeError.value = r?.optString("error")?.ifBlank { null } ?: "Le PC n'a pas pu lancer Claude"
             pendingPrompt.value = ""

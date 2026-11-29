@@ -890,7 +890,7 @@ def claude_running():
     return p is not None and p.poll() is None
 
 
-def claude_send(text: str, session: str = "", mode: str = "chat"):
+def claude_send(text: str, session: str = "", mode: str = "chat", project: str = ""):
     """Sends a message: continues a session (claude -p --resume <id>) or starts a new discussion.
     The answer is written by Claude Code into the session file, so the live feed shows it as it comes."""
     if claude_running():
@@ -901,6 +901,11 @@ def claude_send(text: str, session: str = "", mode: str = "chat"):
     args = ["-p", "--output-format", "stream-json", "--verbose",
             "--permission-mode", "acceptEdits" if mode == "code" else "plan"]
     cwd = CHATS_DIR
+    if project and not session:  # a new conversation inside a project folder
+        pf = project_path(project)
+        if not pf:
+            raise RuntimeError("projet introuvable")
+        cwd = pf
     if session:
         f = session_file(session)
         if not f:
@@ -946,6 +951,145 @@ def claude_send(text: str, session: str = "", mode: str = "chat"):
         if err:
             log(f"claude: {err}")
     threading.Thread(target=watch, daemon=True).start()
+
+
+# ------------------------------------------------------------------ projects (folders in the projects folder)
+
+def projects_root():
+    c = fresh()
+    r = c.get("projects_dir")
+    if r and os.path.isdir(r):
+        return r
+    for cand in (os.path.join(os.path.expanduser("~"), "Louca"), os.path.join(os.path.expanduser("~"), "Desktop", "Louca"),
+                 os.path.join(os.path.expanduser("~"), "Documents", "Louca"), "C:\\Louca", "D:\\Louca"):
+        if os.path.isdir(cand):
+            return cand
+    return os.path.join(os.path.expanduser("~"), "Louca")
+
+
+def project_path(name: str):
+    root = os.path.realpath(projects_root())
+    p = os.path.realpath(os.path.join(root, name))
+    return p if p.startswith(root + os.sep) and os.path.isdir(p) else None
+
+
+def projects():
+    root = projects_root()
+    out = []
+    if os.path.isdir(root):
+        for e in os.scandir(root):
+            if e.is_dir() and not e.name.startswith("."):
+                out.append({"name": e.name, "mtime": int(e.stat().st_mtime)})
+    # most recently used first: a session in the folder counts as use
+    used = {}
+    for sess in claude_sessions():
+        f = session_file(sess["id"])
+        if f and f in _sess_cache:
+            cwd = os.path.normcase(os.path.normpath(_sess_cache[f][2] or ""))
+            used[cwd] = max(used.get(cwd, 0), sess["mtime"])
+    for pr in out:
+        pr["used"] = used.get(os.path.normcase(os.path.normpath(os.path.join(root, pr["name"]))), 0)
+    out.sort(key=lambda x: max(x["used"], x["mtime"]), reverse=True)
+    return {"root": root, "projects": out}
+
+
+def project_create(name: str):
+    import re
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name).strip().strip(".")
+    if not name:
+        raise RuntimeError("nom de projet invalide")
+    root = projects_root()
+    os.makedirs(os.path.join(root, name), exist_ok=True)
+    return name
+
+
+def open_in_vscode(name: str):
+    p = project_path(name)
+    if not p:
+        raise RuntimeError("projet introuvable")
+    import shutil
+    code = shutil.which("code") or shutil.which("code.cmd")
+    if code:
+        subprocess.Popen(["cmd", "/c", code, p] if code.lower().endswith(".cmd") else [code, p], creationflags=0x08000000)
+    else:
+        os.startfile(p)
+
+
+# ------------------------------------------------------------------ live stats (CPU, GPU, RAM, temperatures)
+
+_lhm = {"t": 0.0, "v": None}
+
+
+def _lhm_read():
+    """Temperatures and GPU load from LibreHardwareMonitor, if it runs with its web server (port 8085)."""
+    if time.time() - _lhm["t"] < 2:
+        return _lhm["v"]
+    _lhm["t"] = time.time()
+    try:
+        data = json.loads(urllib.request.urlopen("http://127.0.0.1:8085/data.json", timeout=1).read())
+    except Exception:
+        _lhm["v"] = None
+        return None
+    found = {}
+
+    def num(v):
+        try:
+            return float(str(v).split(" ")[0].replace(",", "."))
+        except ValueError:
+            return None
+
+    def walk(n, path):
+        t = n.get("Text", "")
+        kids = n.get("Children") or []
+        if not kids and n.get("Value") not in (None, ""):
+            found.setdefault(" / ".join(path + [t]), num(n.get("Value")))
+        for k in kids:
+            walk(k, path + [t])
+    walk(data, [])
+    v = {}
+    for k, x in found.items():
+        kl = k.lower()
+        if x is None:
+            continue
+        if "temperatures" in kl and ("tctl" in kl or "cpu package" in kl or "core (tctl/tdie)" in kl) and "cpu_temp" not in v:
+            v["cpu_temp"] = x
+        elif ("radeon" in kl or "geforce" in kl or "gpu" in kl) and "temperatures" in kl and ("gpu core" in kl or kl.endswith("/ gpu")) and "gpu_temp" not in v:
+            v["gpu_temp"] = x
+        elif ("radeon" in kl or "geforce" in kl or "nvidia" in kl or "amd" in kl) and "load" in kl and kl.endswith("gpu core") and "gpu_load" not in v:
+            v["gpu_load"] = x
+    _lhm["v"] = v
+    return v
+
+
+def stats():
+    import psutil
+    vm = psutil.virtual_memory()
+    out = {"cpu": psutil.cpu_percent(interval=None), "ram": vm.percent,
+           "ram_used": round(vm.used / 2**30, 1), "ram_total": round(vm.total / 2**30, 1)}
+    l = _lhm_read()
+    if l:
+        out.update(l)
+    out["sensors"] = l is not None
+    return out
+
+
+def screen_off():
+    """Turns the monitor off (no picture at all) — it comes back when the mouse or keyboard is used."""
+    ctypes.windll.user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)  # WM_SYSCOMMAND, SC_MONITORPOWER, off
+
+
+def wake_macs():
+    """MAC addresses of the wired network cards (for Wake-on-LAN)."""
+    import psutil
+    out = []
+    for name, addrs in psutil.net_if_addrs().items():
+        st = psutil.net_if_stats().get(name)
+        if not st or not st.isup or "wi-fi" in name.lower() or "wlan" in name.lower() or "loopback" in name.lower():
+            continue
+        for a in addrs:
+            if a.family == psutil.AF_LINK and a.address and a.address != "00-00-00-00-00-00":
+                out.append(a.address.replace("-", ":").upper())
+    return out
 
 
 def claude_status():
@@ -1066,7 +1210,7 @@ class H(BaseHTTPRequestHandler):
         try:
             if path == "/hello":
                 self._send(200, {"name": socket.gethostname(), "version": VERSION, "latest": UPDATE["latest"],
-                                 "update": UPDATE["state"], "states": states(), "claude": claude_running(), "rev": int(_conf_mtime * 1000) % 2_000_000_000})
+                                 "update": UPDATE["state"], "states": states(), "claude": claude_running(), "macs": wake_macs(), "rev": int(_conf_mtime * 1000) % 2_000_000_000})
             elif path in ("/", "/ui"):
                 body = EDITOR_HTML.encode("utf-8")
                 self.send_response(200)
@@ -1098,6 +1242,10 @@ class H(BaseHTTPRequestHandler):
                 self._send(200, {"sessions": claude_sessions()})
             elif path == "/claude/status":
                 self._send(200, claude_status())
+            elif path == "/stats":
+                self._send(200, stats())
+            elif path == "/projects":
+                self._send(200, projects())
             elif path == "/audio":
                 self._send(200, AUDIO.call("snapshot"))
             elif path == "/claude":
@@ -1128,9 +1276,18 @@ class H(BaseHTTPRequestHandler):
                 fresh()
             elif self.path == "/claude/send":
                 try:
-                    claude_send(str(b.get("text", "")).strip(), str(b.get("session", "")), str(b.get("mode", "chat")))
+                    claude_send(str(b.get("text", "")).strip(), str(b.get("session", "")), str(b.get("mode", "chat")), str(b.get("project", "")))
                 except RuntimeError as e:
                     self._send(200, {"ok": False, "error": str(e)}); return
+            elif self.path == "/projects":
+                try:
+                    self._send(200, {"ok": True, "name": project_create(str(b.get("name", "")))}); return
+                except (RuntimeError, OSError) as e:
+                    self._send(200, {"ok": False, "error": str(e)}); return
+            elif self.path == "/projects/open":
+                open_in_vscode(str(b.get("name", "")))
+            elif self.path == "/screen/off":
+                screen_off()
             elif self.path == "/claude/stop":
                 if claude_running():
                     CLAUDE_RUN["proc"].kill()
