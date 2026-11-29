@@ -10,7 +10,10 @@ the phone finds it by itself on the Wi-Fi and only asks for the code.
 From source:  py -m pip install pycaw comtypes psutil pystray pillow  then  py island_pc.py
 Windows asks once whether it may use the network: allow "Private networks".
 """
+import sys
+sys.coinit_flags = 0  # COM in multithreaded mode (set before comtypes is imported): objects may be freed from any thread
 import ctypes
+import faulthandler
 import glob
 import json
 import os
@@ -371,7 +374,10 @@ def run_action(a: dict):
 
 def _com():
     import comtypes
-    comtypes.CoInitialize()
+    try:
+        comtypes.CoInitializeEx(0)  # COINIT_MULTITHREADED
+    except OSError:
+        pass  # already initialised in this thread
 
 
 # All sound work (pycaw / COM) runs on ONE thread. COM objects created in a short-lived request thread
@@ -1391,6 +1397,10 @@ def main():
         if FROZEN:
             ctypes.windll.user32.MessageBoxW(0, "Island PC tourne déjà (icône près de l'horloge).", "Island PC", 0x40)
         return
+    try:  # if the process ever crashes in native code, write what every thread was doing
+        faulthandler.enable(open(os.path.join(HERE, "crash.txt"), "a", encoding="utf-8"), all_threads=True)
+    except Exception:
+        pass
     log(f"start v{VERSION}")
     threading.Thread(target=serve, args=(server,), daemon=True).start()
     threading.Thread(target=discovery_forever, daemon=True).start()
