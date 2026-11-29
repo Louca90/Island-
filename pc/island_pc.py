@@ -615,6 +615,20 @@ def button_icon(b: dict):
             n = a["name"].lower()
             if any(x and (n == x or n.startswith(x + " ") or n.split(" ")[0] == x) for x in names):
                 cands.append(a["target"])
+    if t in ("command", "app", "launch") and target and not cands:
+        # a command like "code" or "discord": find the program it runs (code.cmd → Code.exe next to it)
+        import shutil
+        first = target.strip().strip('"').split(" ")[0]
+        found = shutil.which(first)
+        if found:
+            if found.lower().endswith(".exe"):
+                cands.append(found)
+            else:
+                for d in (os.path.dirname(found), os.path.dirname(os.path.dirname(found))):
+                    exes = [f for f in glob.glob(os.path.join(d, "*.exe")) if "unins" not in f.lower()]
+                    pick = [f for f in exes if os.path.basename(f).lower().startswith(first.lower())] or exes[:1]
+                    if pick:
+                        cands.append(pick[0]); break
     for c in cands:
         png = shell_icon_png(c)
         if png:
