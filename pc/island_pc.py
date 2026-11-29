@@ -192,9 +192,9 @@ def dark_set(on: bool):
 def toggle_get(name: str):
     try:
         if name == "mic":
-            return bool(mic().GetMute())
+            return com(lambda: bool(mic().GetMute()))
         if name == "mute":
-            return bool(master().GetMute())
+            return com(lambda: bool(master().GetMute()))
         if name == "dark":
             return dark_get()
         if name == "awake":
@@ -208,9 +208,9 @@ def toggle_set(name: str, on=None):
     cur = toggle_get(name)
     on = (not cur) if on is None else bool(on)
     if name == "mic":
-        mic().SetMute(1 if on else 0, None)
+        com(lambda: mic().SetMute(1 if on else 0, None))
     elif name == "mute":
-        master().SetMute(1 if on else 0, None)
+        com(lambda: master().SetMute(1 if on else 0, None))
     elif name == "dark":
         dark_set(on)
     elif name == "awake":
@@ -372,6 +372,57 @@ def run_action(a: dict):
 def _com():
     import comtypes
     comtypes.CoInitialize()
+
+
+# All sound work (pycaw / COM) runs on ONE thread. COM objects created in a short-lived request thread
+# and released later by another one crash the process in _ctypes; one apartment for all of them doesn't.
+import queue as _queue
+_com_q = _queue.Queue()
+_com_thread = None
+
+
+def _com_worker():
+    _com()
+    while True:
+        fn, args, box, ev = _com_q.get()
+        try:
+            box["v"] = fn(*args)
+        except Exception as e:
+            box["e"] = e
+        finally:
+            fn = args = None  # drop COM references here, in this thread
+            ev.set()
+
+
+def com(fn, *args, timeout=12):
+    global _com_thread
+    if _com_thread is None:
+        _com_thread = threading.Thread(target=_com_worker, daemon=True, name="com")
+        _com_thread.start()
+    if threading.current_thread() is _com_thread:
+        return fn(*args)
+    box, ev = {}, threading.Event()
+    _com_q.put((fn, args, box, ev))
+    if not ev.wait(timeout):
+        raise TimeoutError("audio occupé")
+    if "e" in box:
+        raise box["e"]
+    return box["v"]
+
+
+def _audio_snapshot():
+    m = master()
+    out = {"master": round(m.GetMasterVolumeLevelScalar() * 100), "muted": bool(m.GetMute()), "apps": audio_apps()}
+    m = None
+    return out
+
+
+def _master_set(volume=None, muted=None):
+    m = master()
+    if volume is not None:
+        m.SetMasterVolumeLevelScalar(max(0.0, min(1.0, volume / 100)), None)
+    if muted is not None:
+        m.SetMute(1 if muted else 0, None)
 
 
 def audio_apps():
@@ -976,9 +1027,7 @@ class H(BaseHTTPRequestHandler):
             elif path == "/claude/status":
                 self._send(200, claude_status())
             elif path == "/audio":
-                m = master()
-                self._send(200, {"master": round(m.GetMasterVolumeLevelScalar() * 100), "muted": bool(m.GetMute()),
-                                 "apps": audio_apps()})
+                self._send(200, com(_audio_snapshot))
             elif path == "/claude":
                 self._send(200, claude_feed(urllib.parse.unquote(params.get("session", ""))))
             else:
@@ -1019,13 +1068,9 @@ class H(BaseHTTPRequestHandler):
                 threading.Thread(target=check_update, daemon=True).start()
             elif self.path == "/volume":
                 if b.get("app") == "master":
-                    m = master()
-                    if "volume" in b:
-                        m.SetMasterVolumeLevelScalar(max(0.0, min(1.0, b["volume"] / 100)), None)
-                    if "muted" in b:
-                        m.SetMute(1 if b["muted"] else 0, None)
+                    com(_master_set, b.get("volume"), b.get("muted"))
                 else:
-                    set_app_volume(b["app"], b.get("volume"), b.get("muted"))
+                    com(set_app_volume, b["app"], b.get("volume"), b.get("muted"))
             self._send(200, {"ok": True})
         except Exception as e:
             log(f"POST {self.path}: {traceback.format_exc()}")
