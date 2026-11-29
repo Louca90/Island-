@@ -76,16 +76,19 @@ object Wol {
         val mac = mac(ctx)
         if (mac.isBlank()) { state.value = "Adresse du PC inconnue : connecte-toi une fois au PC allumé"; return@withContext false }
         runCatching { send(mac, ctx) }   // works by itself when this phone is on the home network
-        if (relayAddr.value.isBlank()) { state.value = "Signal envoyé sur ce réseau"; return@withContext true }
+        if (relayAddr.value.isBlank()) { Pc.wokeAt = System.currentTimeMillis(); state.value = "Signal envoyé sur ce réseau"; return@withContext true }
         state.value = "Demande au relais…"
         val addr = relayAddr.value.let { if (':' in it) it else "$it:$PORT" }
-        val ok = runCatching {
+        val status = runCatching {
             val c = URL("http://$addr/wake").openConnection() as HttpURLConnection
             c.requestMethod = "POST"; c.connectTimeout = 5000; c.readTimeout = 8000; c.doOutput = true
             c.setRequestProperty("X-Code", relayCode.value)
             c.outputStream.use { it.write(JSONObject().put("mac", mac).toString().toByteArray()) }
-            c.responseCode == 200
-        }.getOrDefault(false)
+            c.responseCode
+        }.getOrDefault(0)
+        val ok = status == 200
+        if (status == 401) { state.value = "Code du relais incorrect : regarde celui affiché sur le tel relais"; return@withContext false }
+        if (ok) Pc.wokeAt = System.currentTimeMillis()
         state.value = if (ok) "Le PC démarre… (environ 30 s à 1 min)" else "Le relais ne répond pas : vérifie qu'il est allumé, sur le Wi-Fi et dans Tailscale"
         ok
     }

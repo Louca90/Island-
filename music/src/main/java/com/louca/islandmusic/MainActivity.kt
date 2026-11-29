@@ -1772,6 +1772,20 @@ private fun SettingsScreen(close: () -> Unit) {
                 Hint("$pcAddr · Island PC ${pcVersion.ifBlank { "?" }}" + (if (pcUpd.isNotBlank()) " · $pcUpd" else "") + " · se met à jour tout seul")
                 val stt by Pc.stats.collectAsState()
                 if (stt != null && !stt!!.sensors) Hint("Températures et charge du GPU : lance LibreHardwareMonitor sur le PC en administrateur, avec Options › Remote Web Server activé (port 8085).")
+                var tsAddr by remember { mutableStateOf(Pc.knownAddrs().firstOrNull { it.startsWith("100.") }.orEmpty()) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(tsAddr, { tsAddr = it.trim() }, singleLine = true, label = { Text("Adresse Tailscale du PC") }, placeholder = { Text("100.x.x.x") },
+                        shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Green, focusedTextColor = Color.White, unfocusedTextColor = Color.White))
+                    Pill("OK", Color.White.copy(alpha = .1f), Color.White, enabled = tsAddr.isNotBlank()) { Pc.addKnown(tsAddr); toast(ctx, "Adresse ajoutée : l'app l'utilisera hors de la maison") }
+                }
+                Hint("Hors de la maison, active Tailscale : l'app passe toute seule par cette adresse.")
+                SwitchRow("Écran éteint après un allumage à distance", "quand tu allumes le PC depuis l'app, son écran s'éteint dès qu'il est prêt", look.darkOnWake) {
+                    Pc.setLook(look.copy(darkOnWake = it))
+                }
+                SwitchRow("Ignorer le clavier et la souris du PC", "pendant ce temps (et avec le bouton écran) ; Ctrl+Alt+U sur le PC les rend, et ça se relâche tout seul après 15 min sans le tel", look.lockInput) {
+                    Pc.setLook(look.copy(lockInput = it))
+                }
                 Section("Boutons : colonnes") { Chips(listOf("3" to "3", "4" to "4", "5" to "5"), "${look.cols}") { Pc.setLook(look.copy(cols = it.toInt())) } }
                 Section("Boutons : style") { Chips(listOf("tile" to "Pastel", "solid" to "Plein", "outline" to "Contour"), look.style) { Pc.setLook(look.copy(style = it)) } }
                 Section("Claude : taille du texte") {
@@ -2047,7 +2061,10 @@ private fun PcHeader(editing: Boolean, toggleEdit: () -> Unit, openSettings: () 
             RoundIcon("Volume des apps", onClick = openMixer) { SpeakerIcon(Color.White, 20.dp, 2) }
             val sc = rememberCoroutineScope()
             val cx = LocalContext.current
-            RoundIcon("Éteindre l'écran du PC", onClick = { sc.launch { if (Pc.screenOff()) toast(cx, "Écran du PC éteint") } }) {
+            val locked by Pc.locked.collectAsState()
+            if (locked) RoundIcon("Rendre le clavier et la souris au PC", on = true, onClick = { sc.launch { Pc.giveBack(); toast(cx, "Clavier et souris du PC réactivés") } }) {
+                androidx.compose.material3.Icon(MIcons.Rounded.LockOpen, null, tint = Color.Black, modifier = Modifier.size(19.dp))
+            } else RoundIcon("Éteindre l'écran du PC", onClick = { sc.launch { if (Pc.screenOff()) toast(cx, if (Pc.look.value.lockInput) "Écran éteint, clavier et souris du PC ignorés" else "Écran du PC éteint") } }) {
                 androidx.compose.material3.Icon(MIcons.Rounded.DesktopAccessDisabled, null, tint = Color.White, modifier = Modifier.size(19.dp))
             }
             RoundIcon("Réglages", onClick = openSettings) { GearIcon(Color.White, 20.dp) }
