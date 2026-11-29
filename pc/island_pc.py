@@ -413,13 +413,15 @@ import queue as _queue
 
 
 class _AudioHelper:
-    def __init__(self):
+    """A long-lived helper process (IslandPC.exe <flag>) speaking one JSON line per request."""
+    def __init__(self, flag="--audio"):
+        self.flag = flag
         self.p = None
         self.lines = None
         self.lock = threading.Lock()
 
     def _start(self):
-        cmd = [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)]) + ["--audio"]
+        cmd = [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)]) + [self.flag]
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI", "_MEI"))}
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -463,7 +465,123 @@ class _AudioHelper:
             raise RuntimeError(f"audio indisponible ({last})")
 
 
-AUDIO = _AudioHelper()
+AUDIO = _AudioHelper("--audio")
+CAPTURE = _AudioHelper("--capture")
+
+
+def capture_child():
+    """IslandPC.exe --capture: lists the open windows and takes a picture of one of them (even behind others)."""
+    import base64
+    import io
+    import ctypes.wintypes as wt
+    import psutil
+    from PIL import Image
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixel sizes
+    except Exception:
+        pass
+    u, g, dw = ctypes.windll.user32, ctypes.windll.gdi32, ctypes.windll.dwmapi
+    H = wt.HWND
+    u.IsWindowVisible.argtypes = [H]; u.GetWindowTextLengthW.argtypes = [H]
+    u.GetWindowTextW.argtypes = [H, wt.LPWSTR, ctypes.c_int]; u.GetWindowLongW.argtypes = [H, ctypes.c_int]
+    u.GetWindow.argtypes = [H, ctypes.c_uint]; u.GetWindow.restype = H
+    u.GetWindowThreadProcessId.argtypes = [H, ctypes.POINTER(wt.DWORD)]; u.IsIconic.argtypes = [H]
+    u.GetWindowRect.argtypes = [H, ctypes.POINTER(wt.RECT)]; u.GetWindowDC.argtypes = [H]; u.GetWindowDC.restype = wt.HDC
+    u.ReleaseDC.argtypes = [H, wt.HDC]; u.PrintWindow.argtypes = [H, wt.HDC, ctypes.c_uint]
+    u.IsWindow.argtypes = [H]
+    g.CreateCompatibleDC.argtypes = [wt.HDC]; g.CreateCompatibleDC.restype = wt.HDC
+    g.CreateCompatibleBitmap.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int]; g.CreateCompatibleBitmap.restype = wt.HBITMAP
+    g.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]; g.SelectObject.restype = wt.HGDIOBJ
+    g.DeleteObject.argtypes = [wt.HGDIOBJ]; g.DeleteDC.argtypes = [wt.HDC]
+    g.GetDIBits.argtypes = [wt.HDC, wt.HBITMAP, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+    dw.DwmGetWindowAttribute.argtypes = [H, wt.DWORD, ctypes.c_void_p, wt.DWORD]
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, H, wt.LPARAM)
+    me = os.getpid()
+
+    def windows():
+        out = []
+
+        def cb(h, _):
+            try:
+                if not u.IsWindowVisible(h):
+                    return True
+                n = u.GetWindowTextLengthW(h)
+                if n == 0 or u.GetWindow(h, 4):  # no title, or owned (dialogs, popups)
+                    return True
+                if u.GetWindowLongW(h, -20) & 0x80:  # tool window
+                    return True
+                cloaked = ctypes.c_int(0)
+                dw.DwmGetWindowAttribute(h, 14, ctypes.byref(cloaked), 4)
+                if cloaked.value:  # hidden by Windows (other desktop, suspended app)
+                    return True
+                buf = ctypes.create_unicode_buffer(n + 1)
+                u.GetWindowTextW(h, buf, n + 1)
+                pid = wt.DWORD()
+                u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                try:
+                    exe = psutil.Process(pid.value).name()
+                except Exception:
+                    exe = ""
+                if buf.value in ("Program Manager",) or exe.lower() in ("islandpc.exe", "textinputhost.exe", "shellexperiencehost.exe"):
+                    return True
+                out.append({"id": int(h), "title": buf.value, "exe": exe, "min": bool(u.IsIconic(h))})
+            except Exception:
+                pass
+            return True
+        cbp = WNDENUMPROC(cb)
+        u.EnumWindows(cbp, 0)
+        return out
+
+    def shot(hwnd, maxw):
+        h = H(hwnd)
+        if not u.IsWindow(h) or u.IsIconic(h):
+            return None
+        r = wt.RECT()
+        u.GetWindowRect(h, ctypes.byref(r))
+        w, ht = r.right - r.left, r.bottom - r.top
+        if w <= 0 or ht <= 0:
+            return None
+        hdc = u.GetWindowDC(h)
+        mdc = g.CreateCompatibleDC(hdc)
+        bmp = g.CreateCompatibleBitmap(hdc, w, ht)
+        old = g.SelectObject(mdc, bmp)
+        u.PrintWindow(h, mdc, 2)  # PW_RENDERFULLCONTENT: works for windows behind others, GPU apps included
+        g.SelectObject(mdc, old)
+
+        class BIH(ctypes.Structure):
+            _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                        ("biPlanes", ctypes.c_ushort), ("biBitCount", ctypes.c_ushort), ("biCompression", ctypes.c_uint32),
+                        ("biSizeImage", ctypes.c_uint32), ("a", ctypes.c_long), ("b", ctypes.c_long), ("c", ctypes.c_uint32), ("d", ctypes.c_uint32)]
+        bih = BIH(ctypes.sizeof(BIH), w, -ht, 1, 32, 0, 0, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * ht * 4)
+        g.GetDIBits(mdc, bmp, 0, ht, buf, ctypes.byref(bih), 0)
+        g.DeleteObject(bmp); g.DeleteDC(mdc); u.ReleaseDC(h, hdc)
+        im = Image.frombuffer("RGB", (w, ht), buf.raw, "raw", "BGRX", 0, 1)
+        # Windows 11 windows carry an invisible ~7 px border: trim it
+        m = max(0, min(8, w // 20))
+        if w > 40 and ht > 40:
+            im = im.crop((m, 0, w - m, ht - m))
+        im.thumbnail((maxw, maxw * 2))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=72)
+        return base64.b64encode(out.getvalue()).decode()
+
+    src = sys.stdin.buffer if sys.stdin else os.fdopen(0, "rb")
+    dst = sys.stdout.buffer if sys.stdout else os.fdopen(1, "wb")
+    for raw in src:
+        try:
+            q = json.loads(raw)
+            if q.get("op") == "list":
+                v = windows()
+            elif q.get("op") == "shot":
+                v = shot(int(q["id"]), int(q.get("w", 480)))
+            else:
+                raise ValueError(q.get("op"))
+            out = {"v": v}
+        except Exception as e:
+            out = {"error": str(e)}
+        dst.write((json.dumps(out) + "\n").encode("utf-8"))
+        dst.flush()
 
 
 def audio_child():
@@ -1300,6 +1418,20 @@ class H(BaseHTTPRequestHandler):
                 self._send(200, claude_status())
             elif path == "/stats":
                 self._send(200, stats())
+            elif path == "/windows":
+                self._send(200, {"windows": CAPTURE.call("list")})
+            elif path == "/window/shot":
+                import base64
+                b64 = CAPTURE.call("shot", id=int(params.get("id", "0")), w=min(1600, int(params.get("w", "480"))), timeout=8)
+                if not b64:
+                    self._send(404, {}); return
+                img = base64.b64decode(b64)
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(img)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(img)
             elif path == "/projects":
                 self._send(200, projects())
             elif path == "/audio":
@@ -1722,6 +1854,11 @@ def discovery_forever():
 
 
 def main():
+    if "--capture" in sys.argv:  # window pictures helper process
+        try:
+            capture_child()
+        finally:
+            os._exit(0)
     if "--audio" in sys.argv:  # sound helper process
         try:
             audio_child()

@@ -47,6 +47,8 @@ jobs:
           $png = Invoke-WebRequest "http://127.0.0.1:8765/appicon?t=$first" -Headers @{ 'X-Code' = $code }
           Write-Host "appicon $($a.apps[0].name) -> $($png.Content.Length) bytes $($png.Headers['Content-Type'])"
           if ($png.Content.Length -lt 200) { throw "icon too small" }
+          $wins = Invoke-RestMethod http://127.0.0.1:8765/windows -Headers @{ 'X-Code' = $code }
+          Write-Host "windows -> $($wins.windows.Count) $($wins.windows | Select -First 3 | ForEach-Object { $_.title })"
           Get-Content "$env:APPDATA/IslandPC/log.txt" -ErrorAction SilentlyContinue
           if ($r.version -ne '${{ github.run_number }}') { throw "version $($r.version)" }
           Stop-Process $p
