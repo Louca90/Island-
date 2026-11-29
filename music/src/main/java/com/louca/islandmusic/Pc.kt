@@ -56,6 +56,9 @@ object Pc {
     val sessions = MutableStateFlow<List<ClaudeSession>>(emptyList())
     val mixerOpen = MutableStateFlow(false)
     val look = MutableStateFlow(PcLook())
+    /** On/off of the PC toggles: mic (muted), mute, dark, awake. */
+    val states = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    private val icons = java.util.concurrent.ConcurrentHashMap<String, Any>()  // key -> Bitmap, or false = none
 
     fun init(ctx: Context) {
         if (prefs != null) return
@@ -167,6 +170,7 @@ object Pc {
             fails = 0; error.value = ""; online.value = true; wasOnline.value = true
             pcName.value = r.optString("name"); prefs?.edit()?.putString("name", pcName.value)?.apply()
             version.value = r.optString("version"); updateState.value = r.optString("update")
+            r.optJSONObject("states")?.let { j -> if (System.currentTimeMillis() - lastToggle > 2500) states.value = j.keys().asSequence().associateWith { j.getBoolean(it) } }
             return
         }
         fails++
@@ -237,6 +241,42 @@ object Pc {
     }
 
     suspend fun update() { req("POST", "/update", JSONObject()) }
+
+    @Volatile private var lastToggle = 0L
+
+    /** Flips a toggle at once on screen, then asks the PC. */
+    suspend fun toggle(name: String) {
+        lastToggle = System.currentTimeMillis()
+        states.value = states.value + (name to !(states.value[name] ?: false))
+        val r = req("POST", "/toggle", JSONObject().put("name", name))
+        if (r != null && r.has("on")) states.value = states.value + (name to r.getBoolean("on"))
+    }
+
+    private suspend fun bytes(path: String): ByteArray? = withContext(Dispatchers.IO) {
+        if (!configured) return@withContext null
+        runCatching {
+            val c = URL("http://${address.value}$path").openConnection() as HttpURLConnection
+            c.connectTimeout = 3000; c.readTimeout = 10000
+            c.setRequestProperty("X-Code", code.value); c.setRequestProperty("Connection", "close")
+            val st = c.responseCode
+            val b = if (st == 200) c.inputStream.use { it.readBytes() } else null
+            c.disconnect(); b
+        }.getOrNull()
+    }
+
+    private suspend fun icon(key: String, path: String): android.graphics.Bitmap? {
+        icons[key]?.let { return it as? android.graphics.Bitmap }
+        val b = bytes(path)
+        val bmp = b?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+        if (bmp != null || b == null && online.value == true) icons[key] = bmp ?: false
+        return bmp
+    }
+
+    /** The real icon of a key's app, as Windows shows it (null if there is none). */
+    suspend fun buttonIcon(index: Int, b: DeckButton) =
+        icon("b|${address.value}|$index|${b.label}|${b.type}|${b.target}", "/buttonicon?id=$index")
+
+    suspend fun appIcon(target: String) = icon("a|$target", "/appicon?t=" + java.net.URLEncoder.encode(target, "UTF-8"))
 
     // ---- per-app volume
 

@@ -14,6 +14,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.border
+import androidx.compose.material.icons.Icons as MIcons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.automirrored.rounded.*
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.togetherWith
@@ -1298,6 +1301,7 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
     val wasOnline by Pc.wasOnline.collectAsState()
     val buttons by Pc.buttons.collectAsState()
     val look by Pc.look.collectAsState()
+    val states by Pc.states.collectAsState()
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {  // not keyed on the address: a switch to another address must not cancel the loop
@@ -1312,7 +1316,6 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
     }
     // setup only if never connected (or wrong code); a drop after that just shows "reconnecting"
     if (!Pc.configured || (online == false && !wasOnline)) {
-        android.util.Log.w("IslandPc", "setup screen: configured=${Pc.configured} online=$online was=$wasOnline")
         PcSetup(online == false && Pc.configured); return
     }
     val deck: @Composable (Modifier) -> Unit = { m ->
@@ -1322,8 +1325,10 @@ private fun PcPage(pb: Playback?, cover: android.graphics.Bitmap?, landscape: Bo
             contentPadding = PaddingValues(vertical = 4.dp),
         ) {
             items(buttons.size) { i ->
-                DeckKey(buttons[i], look.style, editing) {
-                    if (editing) PcUi.edit.value = i else scope.launch { Pc.press(i) }
+                val bt = buttons[i]
+                DeckKey(i, bt, look.style, editing, states) {
+                    if (editing) PcUi.edit.value = i
+                    else scope.launch { if (bt.type == "toggle") Pc.toggle(bt.target) else Pc.press(i) }
                 }
             }
             if (editing || buttons.isEmpty()) item { AddKey { PcUi.edit.value = -1 } }
@@ -1414,42 +1419,117 @@ private fun GearIcon(c: Color, size: Dp) = Canvas(Modifier.size(size)) {
     drawCircle(Color(0xFF2A2B30), r * .26f, ctr)
 }
 
+// ---- deck keys: icons, toggles, library
+
+/** Icons a key can use ("mi:<name>"); Material Symbols, drawn by the app. */
+private val KeyIcons: List<Pair<String, androidx.compose.ui.graphics.vector.ImageVector>> = listOf(
+        "mic" to MIcons.Rounded.Mic, "mic_off" to MIcons.Rounded.MicOff, "record" to MIcons.Rounded.FiberManualRecord, "videocam" to MIcons.Rounded.Videocam, "screenshot" to MIcons.Rounded.Screenshot,
+        "camera" to MIcons.Rounded.PhotoCamera, "volume_up" to MIcons.AutoMirrored.Rounded.VolumeUp,
+        "volume_down" to MIcons.AutoMirrored.Rounded.VolumeDown,
+        "volume_off" to MIcons.AutoMirrored.Rounded.VolumeOff,
+        "play" to MIcons.Rounded.PlayArrow, "pause" to MIcons.Rounded.Pause,
+        "next" to MIcons.Rounded.SkipNext, "prev" to MIcons.Rounded.SkipPrevious, "music" to MIcons.Rounded.MusicNote, "headset" to MIcons.Rounded.Headset, "lock" to MIcons.Rounded.Lock, "sleep" to MIcons.Rounded.Bedtime,
+        "power" to MIcons.Rounded.PowerSettingsNew, "restart" to MIcons.Rounded.RestartAlt, "logout" to MIcons.AutoMirrored.Rounded.Logout,
+        "dark" to MIcons.Rounded.DarkMode, "light" to MIcons.Rounded.LightMode, "coffee" to MIcons.Rounded.Coffee,
+        "desktop" to MIcons.Rounded.DesktopWindows, "window" to MIcons.Rounded.WebAsset, "close" to MIcons.Rounded.Close, "fullscreen" to MIcons.Rounded.Fullscreen, "minimize" to MIcons.Rounded.Minimize,
+        "settings" to MIcons.Rounded.Settings, "apps" to MIcons.Rounded.Apps, "folder" to MIcons.Rounded.Folder, "download" to MIcons.Rounded.Download, "delete" to MIcons.Rounded.Delete,
+        "link" to MIcons.Rounded.Link, "web" to MIcons.Rounded.Language, "search" to MIcons.Rounded.Search, "keyboard" to MIcons.Rounded.Keyboard, "text" to MIcons.Rounded.TextFields, "terminal" to MIcons.Rounded.Terminal,
+        "code" to MIcons.Rounded.Code, "copy" to MIcons.Rounded.ContentCopy, "paste" to MIcons.Rounded.ContentPaste, "undo" to MIcons.AutoMirrored.Rounded.Undo,
+        "clipboard" to MIcons.Rounded.ContentPasteSearch, "emoji" to MIcons.Rounded.EmojiEmotions, "game" to MIcons.Rounded.SportsEsports, "chat" to MIcons.AutoMirrored.Rounded.Chat,
+        "mail" to MIcons.Rounded.Mail, "star" to MIcons.Rounded.Star, "heart" to MIcons.Rounded.Favorite, "bolt" to MIcons.Rounded.Bolt, "rocket" to MIcons.Rounded.RocketLaunch, "timer" to MIcons.Rounded.Timer,
+        "home" to MIcons.Rounded.Home, "brush" to MIcons.Rounded.Brush, "build" to MIcons.Rounded.Build, "cloud" to MIcons.Rounded.Cloud, "wifi" to MIcons.Rounded.Wifi, "bluetooth" to MIcons.Rounded.Bluetooth,
+        "task" to MIcons.Rounded.Checklist, "monitor" to MIcons.Rounded.Monitor, "memory" to MIcons.Rounded.Memory, "notif_off" to MIcons.Rounded.NotificationsOff,
+    )
+private val KeyIconMap = KeyIcons.toMap()
+
+/** What a key shows when its icon is on "auto". */
+private fun autoIcon(b: DeckButton, on: Boolean?): String = when (b.type) {
+    "url" -> "link"; "text" -> "text"; "command" -> "terminal"; "screenshot" -> "screenshot"; "mute" -> "volume_off"
+    "lock" -> "lock"; "sleep" -> "sleep"; "folder" -> "folder"; "close" -> "close"; "app" -> "apps"
+    "keys" -> when (b.target) { "win+alt+r" -> "record"; "win+alt+g" -> "videocam"; "win+shift+s", "win+printscreen" -> "screenshot"
+        "win+d" -> "desktop"; "win+v" -> "clipboard"; "win+." -> "emoji"; "ctrl+c" -> "copy"; "ctrl+v" -> "paste"; "ctrl+z" -> "undo"
+        "alt+f4" -> "close"; "win+l" -> "lock"; "win+e" -> "folder"; "ctrl+shift+esc" -> "monitor"; "win+up" -> "fullscreen"
+        "win+down" -> "minimize"; "win+g" -> "game"; else -> "keyboard" }
+    "media" -> when (b.target) { "next" -> "next"; "prev" -> "prev"; "volup" -> "volume_up"; "voldown" -> "volume_down"; else -> "play" }
+    "toggle" -> when (b.target) { "mic" -> if (on == true) "mic_off" else "mic"; "mute" -> if (on == true) "volume_off" else "volume_up"
+        "dark" -> if (on == true) "dark" else "light"; else -> "coffee" }
+    "power" -> when (b.target) { "restart" -> "restart"; "logoff" -> "logout"; else -> "power" }
+    else -> "bolt"
+}
+
+/** Toggles are "on" when: mic/sound are LIVE, dark mode on, stay-awake on. (The PC reports mic/mute as "muted".) */
+private fun toggleLit(b: DeckButton, states: Map<String, Boolean>): Boolean? {
+    if (b.type != "toggle") return null
+    val v = states[b.target] ?: return null
+    return if (b.target == "mic" || b.target == "mute") !v else v
+}
+
+private fun usesAppIcon(b: DeckButton) = b.icon.isBlank() && (b.type in setOf("app", "command", "close") || (b.type == "url" && b.target.endsWith(":")))
+
 @Composable
-private fun KeyBadge(b: DeckButton, style: String, big: Dp) {
+private fun KeyBadge(index: Int, b: DeckButton, style: String, big: Dp, states: Map<String, Boolean> = emptyMap()) {
     val col = Color(b.color)
     val onCol = if (WidgetStyle.lum(b.color) > .6f) Color.Black else Color.White
+    val appIcon by produceState<android.graphics.Bitmap?>(null, index, b) { value = if (index >= 0 && usesAppIcon(b)) Pc.buttonIcon(index, b) else null }
     val tint = if (style == "solid") Color.White.copy(alpha = .22f) else col
-    Box(Modifier.size(big).clip(RoundedCornerShape(big * .3f)).background(tint), contentAlignment = Alignment.Center) {
-        if (b.icon.isNotBlank()) Text(b.icon, fontSize = (big.value * .55f).sp)
-        else Text(b.label.take(1).uppercase().ifBlank { "•" }, color = if (style == "solid") Color.White else onCol,
-            fontSize = (big.value * .5f).sp, fontWeight = FontWeight.Bold)
+    val raw = states[b.target]
+    when {
+        appIcon != null -> androidx.compose.foundation.Image(appIcon!!.asImageBitmap(), b.label, Modifier.size(big))
+        b.icon.isNotBlank() && !b.icon.startsWith("mi:") -> Box(Modifier.size(big).clip(RoundedCornerShape(big * .3f)).background(tint), contentAlignment = Alignment.Center) {
+            Text(b.icon, fontSize = (big.value * .55f).sp)
+        }
+        else -> {
+            val name = if (b.icon.startsWith("mi:")) b.icon.removePrefix("mi:").let {
+                // a chosen mic/volume icon still follows the toggle
+                if (b.type == "toggle" && raw == true) when (it) { "mic" -> "mic_off"; "volume_off", "volume_up" -> "volume_off"; else -> it }
+                else if (b.type == "toggle" && raw == false) when (it) { "mic_off" -> "mic"; "volume_off" -> "volume_up"; else -> it } else it
+            } else autoIcon(b, raw)
+            Box(Modifier.size(big).clip(RoundedCornerShape(big * .3f)).background(tint), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.Icon(KeyIconMap[name] ?: KeyIconMap.getValue("bolt"), null,
+                    tint = if (style == "solid") Color.White else onCol, modifier = Modifier.size(big * .62f))
+            }
+        }
     }
 }
 
 @Composable
-private fun DeckKey(b: DeckButton, style: String, editing: Boolean, onTap: () -> Unit) {
+private fun DeckKey(index: Int, b: DeckButton, style: String, editing: Boolean, states: Map<String, Boolean>, onTap: () -> Unit) {
     var down by remember { mutableStateOf(false) }
+    var armed by remember { mutableStateOf(false) }  // power actions need a second tap
+    LaunchedEffect(armed) { if (armed) { delay(3000); armed = false } }
     val sc by animateFloatAsState(if (down) .9f else 1f, spring(1f, 900f), label = "dk")
     val glow by animateFloatAsState(if (down) 1f else 0f, tween(160), label = "dg")
+    val lit = toggleLit(b, states)
+    val litF by animateFloatAsState(if (lit == false) 0f else 1f, tween(220), label = "lit")
     val wob by rememberInfiniteTransition(label = "wob").animateFloat(-1.2f, 1.2f, infiniteRepeatable(tween(260), RepeatMode.Reverse), label = "w")
-    val col = Color(b.color)
-    val bg = when (style) {
+    val col = if (armed) Color(0xFFFF453A) else Color(b.color)
+    val base = when (style) {
         "solid" -> lerp(col, Color.White, glow * .25f)
         "outline" -> col.copy(alpha = glow * .35f)
         else -> lerp(col.copy(alpha = .22f), col.copy(alpha = .55f), glow)
     }
-    val fg = if (style == "solid" && WidgetStyle.lum(b.color) > .6f) Color.Black else Color.White
+    val bg = lerp(Color.White.copy(alpha = .05f), base, .25f + .75f * litF)
+    val fg = if (style == "solid" && litF > .5f && WidgetStyle.lum(b.color) > .6f) Color.Black else Color.White
     Box(Modifier.aspectRatio(1f).graphicsLayer { scaleX = sc; scaleY = sc; rotationZ = if (editing) wob else 0f }) {
         Column(
             Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(bg)
-                .then(if (style == "outline") Modifier.border(2.dp, col, RoundedCornerShape(20.dp)) else Modifier)
-                .pointerInput(b, editing) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { onTap() }) }
-                .semantics { contentDescription = b.label; role = Role.Button }
+                .then(if (style == "outline") Modifier.border(2.dp, col.copy(alpha = .4f + .6f * litF), RoundedCornerShape(20.dp)) else Modifier)
+                .pointerInput(b, editing, armed) {
+                    detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = {
+                        if (!editing && b.type == "power" && !armed) armed = true else { armed = false; onTap() }
+                    })
+                }
+                .semantics { contentDescription = b.label + (if (lit != null) if (lit) ", activé" else ", désactivé" else ""); role = Role.Button }
                 .padding(10.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            KeyBadge(b, style, 30.dp)
-            Text(b.label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
+            Row(verticalAlignment = Alignment.Top) {
+                Box(Modifier.graphicsLayer { alpha = .5f + .5f * litF }) { KeyBadge(index, b, style, 32.dp, states) }
+                Spacer(Modifier.weight(1f))
+                if (lit != null) Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(if (lit) Green else Color.White.copy(alpha = .3f)))
+            }
+            Text(if (armed) "Confirmer ?" else b.label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
         }
         if (editing) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(RoundedCornerShape(11.dp)).background(Color.White), contentAlignment = Alignment.Center) {
             PencilIcon(Color.Black, 13.dp)
@@ -1485,24 +1565,73 @@ private val KeyColors = listOf(
 ).map { it.toInt() }
 
 private val ActionTypes = listOf(
-    "app" to "Ouvrir une app", "url" to "Ouvrir un lien", "keys" to "Raccourci clavier", "text" to "Écrire un texte",
-    "media" to "Musique", "command" to "Commande", "screenshot" to "Capture", "mute" to "Couper le son",
-    "lock" to "Verrouiller", "sleep" to "Veille",
+    "app" to "Ouvrir une app", "url" to "Ouvrir un lien", "folder" to "Ouvrir un dossier", "keys" to "Raccourci clavier",
+    "toggle" to "Interrupteur", "media" to "Musique", "text" to "Écrire un texte", "command" to "Commande",
+    "close" to "Fermer une app", "screenshot" to "Capture", "lock" to "Verrouiller", "sleep" to "Veille", "power" to "Éteindre…",
 )
 
 private val KeyPresets = listOf(
-    "win+shift+s" to "Capture", "win+d" to "Bureau", "alt+tab" to "Changer d'app", "win+tab" to "Vue des tâches",
-    "ctrl+shift+esc" to "Gestionnaire des tâches", "win+e" to "Explorateur", "alt+f4" to "Fermer", "ctrl+c" to "Copier",
-    "ctrl+v" to "Coller", "ctrl+z" to "Annuler", "win+l" to "Verrouiller", "win+v" to "Presse-papiers", "win+." to "Emoji",
+    "win+shift+s" to "Capture", "win+alt+r" to "Enregistrer l'écran", "win+alt+g" to "Clip 30 s", "win+g" to "Game Bar",
+    "win+d" to "Bureau", "alt+tab" to "Changer d'app", "win+tab" to "Vue des tâches", "ctrl+win+right" to "Bureau suivant",
+    "ctrl+win+left" to "Bureau précédent", "win+up" to "Agrandir", "win+down" to "Réduire", "alt+f4" to "Fermer la fenêtre",
+    "ctrl+shift+esc" to "Gestionnaire des tâches", "win+e" to "Explorateur", "win+v" to "Presse-papiers", "win+." to "Emoji",
+    "ctrl+c" to "Copier", "ctrl+v" to "Coller", "ctrl+z" to "Annuler", "win+l" to "Verrouiller",
 )
 
-/** Create or change one key: name, emoji, colour, what it does — with a "Tester" button. */
+/** Ready-made keys, grouped. None of them are on the deck by default: pick what you want. */
+private data class Preset(val group: String, val b: DeckButton)
+
+private val Presets: List<Preset> = run {
+    fun p(g: String, label: String, color: Long, icon: String, type: String, target: String = "") =
+        Preset(g, DeckButton(label, color.toInt(), if (icon.isEmpty()) "" else "mi:$icon", type, target))
+    listOf(
+        p("Micro & son", "Micro", 0xFFFF453A, "mic", "toggle", "mic"),
+        p("Micro & son", "Son du PC", 0xFFFF9F0A, "volume_up", "toggle", "mute"),
+        p("Micro & son", "Volume +", 0xFF0A84FF, "volume_up", "media", "volup"),
+        p("Micro & son", "Volume −", 0xFF0A84FF, "volume_down", "media", "voldown"),
+        p("Micro & son", "Lecture / pause", 0xFF1ED760, "play", "media", "playpause"),
+        p("Micro & son", "Suivant", 0xFF1ED760, "next", "media", "next"),
+        p("Micro & son", "Précédent", 0xFF1ED760, "prev", "media", "prev"),
+        p("Enregistrement", "Enregistrer l'écran", 0xFFFF2D55, "record", "keys", "win+alt+r"),
+        p("Enregistrement", "Clip 30 s", 0xFFFF2D55, "videocam", "keys", "win+alt+g"),
+        p("Enregistrement", "Capture", 0xFFBF5AF2, "screenshot", "screenshot"),
+        p("Enregistrement", "Capture plein écran", 0xFFBF5AF2, "camera", "keys", "win+printscreen"),
+        p("Enregistrement", "Game Bar", 0xFF34C759, "game", "keys", "win+g"),
+        p("Fenêtres", "Bureau", 0xFF30B0C7, "desktop", "keys", "win+d"),
+        p("Fenêtres", "Changer d'app", 0xFF30B0C7, "window", "keys", "alt+tab"),
+        p("Fenêtres", "Vue des tâches", 0xFF30B0C7, "apps", "keys", "win+tab"),
+        p("Fenêtres", "Bureau suivant", 0xFF30B0C7, "next", "keys", "ctrl+win+right"),
+        p("Fenêtres", "Bureau précédent", 0xFF30B0C7, "prev", "keys", "ctrl+win+left"),
+        p("Fenêtres", "Agrandir", 0xFF30B0C7, "fullscreen", "keys", "win+up"),
+        p("Fenêtres", "Fermer la fenêtre", 0xFFFF453A, "close", "keys", "alt+f4"),
+        p("Système", "Mode sombre", 0xFF5865F2, "dark", "toggle", "dark"),
+        p("Système", "Rester éveillé", 0xFFFF9F0A, "coffee", "toggle", "awake"),
+        p("Système", "Verrouiller", 0xFF8E8E93, "lock", "lock"),
+        p("Système", "Veille", 0xFF2C2C2E, "sleep", "sleep"),
+        p("Système", "Gestionnaire des tâches", 0xFF34C759, "monitor", "keys", "ctrl+shift+esc"),
+        p("Système", "Paramètres", 0xFF8E8E93, "settings", "url", "ms-settings:"),
+        p("Système", "Explorateur", 0xFFFFD60A, "folder", "keys", "win+e"),
+        p("Système", "Téléchargements", 0xFFFFD60A, "download", "folder", "~\\Downloads"),
+        p("Système", "Presse-papiers", 0xFF8E8E93, "clipboard", "keys", "win+v"),
+        p("Système", "Vider la corbeille", 0xFFFF453A, "delete", "command", "powershell -NoProfile -Command Clear-RecycleBin -Force"),
+        p("Système", "Éteindre", 0xFFFF453A, "power", "power", "shutdown"),
+        p("Système", "Redémarrer", 0xFFFF9F0A, "restart", "power", "restart"),
+        p("Liens", "YouTube", 0xFFFF0033, "web", "url", "https://www.youtube.com"),
+        p("Liens", "Claude", 0xFFD97757, "chat", "url", "https://claude.ai"),
+        p("Liens", "GitHub", 0xFF2C2C2E, "code", "url", "https://github.com"),
+        p("Liens", "Gmail", 0xFFFF453A, "mail", "url", "https://mail.google.com"),
+    )
+}
+
+/** Create or change one key: library, name, icon, colour, what it does — with a "Tester" button. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ButtonEditor(index: Int, close: () -> Unit) {
     val all by Pc.buttons.collectAsState()
     val start = all.getOrNull(index) ?: DeckButton("", KeyColors[(all.size * 5) % KeyColors.size])
     var b by remember(index) { mutableStateOf(start) }
     var picker by remember(index) { mutableStateOf(false) }
+    var library by remember(index) { mutableStateOf(index < 0) }
     var appList by remember { mutableStateOf<List<PcApp>?>(null) }
     var query by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -1510,22 +1639,62 @@ private fun ButtonEditor(index: Int, close: () -> Unit) {
     fun commit(list: List<DeckButton>) { scope.launch { Pc.saveButtons(list) }; close() }
     Sheet(close) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            KeyBadge(b.copy(label = b.label.ifBlank { "?" }), "tile", 44.dp)
+            KeyBadge(-1, b.copy(label = b.label.ifBlank { "?" }), "tile", 44.dp)
             Spacer(Modifier.width(14.dp))
-            Text(if (index < 0) "Nouveau bouton" else "Modifier le bouton", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(if (index < 0) "Nouveau bouton" else "Modifier le bouton", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(if (library) "Personnaliser" else "Bibliothèque", color = Green, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { library = !library }.padding(8.dp))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(b.label, { b = b.copy(label = it.take(30)) }, singleLine = true, label = { Text("Nom") },
-                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.weight(1f))
-            OutlinedTextField(b.icon, { b = b.copy(icon = it.trim().take(4)) }, singleLine = true, label = { Text("Emoji") },
-                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.width(100.dp))
+        if (library) {
+            Text("Choisis un bouton tout prêt, tu pourras le modifier ensuite.", color = Color.White.copy(alpha = .6f), fontSize = 14.sp)
+            Presets.groupBy { it.group }.forEach { (g, list) ->
+                Section(g) {
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        list.forEach { pr ->
+                            Row(
+                                Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .08f))
+                                    .clickable { b = pr.b; library = false }.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                KeyBadge(-1, pr.b, "tile", 28.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(pr.b.label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+            return@Sheet
         }
+        OutlinedTextField(b.label, { b = b.copy(label = it.take(30)) }, singleLine = true, label = { Text("Nom") },
+            shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
         Section("Couleur") {
             Swatches(KeyColors.take(6), b.color) { b = b.copy(color = it) }
             Swatches(KeyColors.drop(6), b.color) { b = b.copy(color = it) }
         }
+        Section("Icône") {
+            Text(if (usesAppIcon(b)) "Auto : l'icône de l'app, prise sur le PC." else "Auto : l'icône de l'action.", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val autoOn = b.icon.isBlank()
+                Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(if (autoOn) Color.White else Color.White.copy(alpha = .08f))
+                    .clickable { b = b.copy(icon = "") }, contentAlignment = Alignment.Center) {
+                    Text("Auto", color = if (autoOn) Color.Black else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                KeyIcons.forEach { (k, v) ->
+                    val on = b.icon == "mi:$k"
+                    Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(if (on) Color.White else Color.White.copy(alpha = .08f))
+                        .clickable { b = b.copy(icon = "mi:$k") }.semantics { contentDescription = k }, contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.Icon(v, null, tint = if (on) Color.Black else Color.White, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+            OutlinedTextField(if (b.icon.startsWith("mi:")) "" else b.icon, { b = b.copy(icon = it.trim().take(4)) }, singleLine = true,
+                label = { Text("…ou un emoji") }, shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.width(160.dp))
+        }
         Section("Action") {
-            Chips(ActionTypes, b.type) { t -> b = b.copy(type = t, target = if (t == b.type) b.target else if (t == "media") "playpause" else "") }
+            Chips(ActionTypes, b.type) { t ->
+                b = b.copy(type = t, target = if (t == b.type) b.target else when (t) { "media" -> "playpause"; "toggle" -> "mic"; "power" -> "shutdown"; else -> "" })
+            }
         }
         when (b.type) {
             "app" -> {
@@ -1540,11 +1709,19 @@ private fun ButtonEditor(index: Int, close: () -> Unit) {
                         shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
                     val list = appList
                     if (list == null) Text("Chargement des apps du PC…", color = Color.White.copy(alpha = .5f), fontSize = 14.sp)
-                    else Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                    else Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
                         list.filter { query.isBlank() || it.name.contains(query, true) }.take(80).forEach { a ->
-                            Text(a.name, color = Color.White, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                .clickable { b = b.copy(target = a.target, label = b.label.ifBlank { a.name.take(30) }); picker = false }
-                                .padding(horizontal = 10.dp, vertical = 11.dp))
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                    .clickable { b = b.copy(target = a.target, label = b.label.ifBlank { a.name.take(30) }, icon = ""); picker = false }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val ic by produceState<android.graphics.Bitmap?>(null, a.target) { value = Pc.appIcon(a.target) }
+                                Box(Modifier.size(28.dp)) { ic?.let { androidx.compose.foundation.Image(it.asImageBitmap(), null, Modifier.fillMaxSize()) } }
+                                Spacer(Modifier.width(12.dp))
+                                Text(a.name, color = Color.White, fontSize = 15.sp)
+                            }
                         }
                     }
                 }
@@ -1553,14 +1730,22 @@ private fun ButtonEditor(index: Int, close: () -> Unit) {
             }
             "url" -> OutlinedTextField(b.target, { b = b.copy(target = it.trim()) }, singleLine = true, label = { Text("Lien") },
                 placeholder = { Text("https://…") }, shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+            "folder" -> OutlinedTextField(b.target, { b = b.copy(target = it) }, singleLine = true, label = { Text("Dossier, ex. ~\\Documents ou D:\\Jeux") },
+                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
             "keys" -> {
                 OutlinedTextField(b.target, { b = b.copy(target = it.lowercase().replace(" ", "")) }, singleLine = true, label = { Text("Touches, ex. ctrl+shift+s") },
                     shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
-                Text("Touches possibles : ctrl, shift, alt, win, tab, enter, esc, space, f1…f12, flèches (left, up…), lettres et chiffres.",
+                Text("Touches possibles : ctrl, shift, alt, win, tab, enter, esc, space, f1…f12, printscreen, flèches (left, up…), lettres et chiffres.",
                     color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
-                Chips(KeyPresets.map { it.first to it.second }, b.target) { k ->
-                    b = b.copy(target = k, label = b.label.ifBlank { KeyPresets.first { it.first == k }.second })
+                Chips(KeyPresets, b.target) { k -> b = b.copy(target = k, label = b.label.ifBlank { KeyPresets.first { it.first == k }.second }) }
+                if (b.target == "win+alt+r" || b.target == "win+alt+g") Text("Utilise la Xbox Game Bar de Windows : elle doit être activée (Paramètres › Jeux).",
+                    color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
+            }
+            "toggle" -> {
+                Chips(listOf("mic" to "Micro", "mute" to "Son du PC", "dark" to "Mode sombre", "awake" to "Rester éveillé"), b.target) {
+                    b = b.copy(target = it)
                 }
+                Text("Le bouton s'allume quand c'est actif, et suit l'état réel du PC.", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
             }
             "text" -> OutlinedTextField(b.target, { b = b.copy(target = it) }, label = { Text("Texte à écrire là où est le curseur") }, minLines = 3,
                 shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
@@ -1569,10 +1754,18 @@ private fun ButtonEditor(index: Int, close: () -> Unit) {
             }
             "command" -> OutlinedTextField(b.target, { b = b.copy(target = it) }, singleLine = true, label = { Text("Commande (comme dans Exécuter / cmd)") },
                 shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+            "close" -> OutlinedTextField(b.target, { b = b.copy(target = it.trim()) }, singleLine = true, label = { Text("Nom du programme, ex. Discord.exe") },
+                shape = RoundedCornerShape(16.dp), colors = field, modifier = Modifier.fillMaxWidth())
+            "power" -> {
+                Chips(listOf("shutdown" to "Éteindre", "restart" to "Redémarrer", "hibernate" to "Hiberner", "logoff" to "Déconnecter la session"), b.target) {
+                    b = b.copy(target = it)
+                }
+                Text("Il faut appuyer deux fois sur le bouton pour confirmer.", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
+            }
             else -> Text("Rien à régler pour cette action.", color = Color.White.copy(alpha = .5f), fontSize = 14.sp)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Pill("Tester", Color.White.copy(alpha = .12f), Color.White) { scope.launch { Pc.run(b) } }
+            if (b.type != "power") Pill("Tester", Color.White.copy(alpha = .12f), Color.White) { scope.launch { Pc.run(b) } }
             Pill("Enregistrer", Green, Color.Black, enabled = b.label.isNotBlank(), modifier = Modifier.weight(1f)) {
                 commit(if (index < 0) all + b else all.mapIndexed { i, x -> if (i == index) b else x })
             }
