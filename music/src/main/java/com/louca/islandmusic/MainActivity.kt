@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.ColumnScope
@@ -644,7 +645,7 @@ private fun Marquee(text: String, color: Color, textSize: androidx.compose.ui.un
             if (overflow) Text(
                 text, style = style, maxLines = 1, softWrap = false,
                 modifier = Modifier.padding(horizontal = 6.dp).basicMarquee(
-                    iterations = Int.MAX_VALUE, initialDelayMillis = 1800, repeatDelayMillis = 1800,
+                    iterations = Int.MAX_VALUE, initialDelayMillis = 3000, repeatDelayMillis = 3500,
                     spacing = androidx.compose.foundation.MarqueeSpacing(48.dp), velocity = 38.dp,
                 ),
             ) else Text(text, style = style, maxLines = 1)
@@ -2391,6 +2392,35 @@ private fun ClaudeGuide(close: () -> Unit) {
     }
 }
 
+/** Just enough Markdown for Claude's replies: **bold**, `code`, # titles. */
+private fun mdLite(src: String): androidx.compose.ui.text.AnnotatedString = androidx.compose.ui.text.buildAnnotatedString {
+    src.lines().forEachIndexed { li, raw ->
+        if (li > 0) append("\n")
+        var line = raw
+        val title = line.trimStart().startsWith("#")
+        if (title) line = line.trimStart().trimStart('#').trimStart()
+        if (line.trimStart().startsWith("- ")) line = line.replaceFirst("- ", "• ")
+        if (title) pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold, color = Color.White))
+        var i = 0
+        while (i < line.length) {
+            when {
+                line.startsWith("**", i) -> {
+                    val e = line.indexOf("**", i + 2)
+                    if (e > 0) { withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold, color = Color.White)) { append(line.substring(i + 2, e)) }; i = e + 2 }
+                    else { append("**"); i += 2 }
+                }
+                line[i] == '`' -> {
+                    val e = line.indexOf('`', i + 1)
+                    if (e > 0) { withStyle(androidx.compose.ui.text.SpanStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, background = Color.White.copy(alpha = .1f))) { append(line.substring(i + 1, e)) }; i = e + 1 }
+                    else { append('`'); i++ }
+                }
+                else -> { append(line[i]); i++ }
+            }
+        }
+        if (title) pop()
+    }
+}
+
 /** The Claude Code session running on the PC, live: what you asked, what it says, what it does. */
 @Composable
 private fun ClaudeFeed(modifier: Modifier) {
@@ -2433,7 +2463,7 @@ private fun ClaudeFeed(modifier: Modifier) {
                         Text(it.text, color = Color.White, fontSize = fs.sp, maxLines = 4, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.widthIn(max = 280.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .14f)).padding(horizontal = 12.dp, vertical = 8.dp))
                     }
-                    else -> Text(it.text, color = Color.White.copy(alpha = .88f), fontSize = fs.sp, lineHeight = (fs + 5).sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                    else -> Text(mdLite(it.text), color = Color.White.copy(alpha = .88f), fontSize = fs.sp, lineHeight = (fs + 5).sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
