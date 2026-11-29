@@ -32,7 +32,8 @@ data class DeckButton(
 data class AudioApp(val id: String, val name: String, val volume: Int, val muted: Boolean)
 data class ClaudeItem(val role: String, val kind: String, val text: String)
 data class PcApp(val name: String, val target: String)
-data class ClaudeSession(val id: String, val title: String, val project: String, val mtime: Long, val active: Boolean)
+data class ClaudeSession(val id: String, val title: String, val project: String, val mtime: Long, val active: Boolean,
+                         val chat: Boolean = false, val preview: String = "")
 
 /** Look of the deck and of the Claude feed — kept on the phone. */
 data class PcLook(
@@ -179,6 +180,7 @@ object Pc {
             fails = 0; error.value = ""; online.value = true; wasOnline.value = true
             pcName.value = r.optString("name"); prefs?.edit()?.putString("name", pcName.value)?.apply()
             version.value = r.optString("version"); updateState.value = r.optString("update")
+            if (r.has("claude")) claudeRunning.value = r.optBoolean("claude")
             r.optJSONObject("states")?.let { j ->
                 if (System.currentTimeMillis() - lastToggle > 2500) {
                     val m = HashMap<String, Boolean>()
@@ -345,6 +347,7 @@ object Pc {
     // ---- Claude Code
 
     suspend fun refreshClaude() {
+        if (look.value.claudeSession == "new") { claude.value = emptyList(); return }
         val sid = java.net.URLEncoder.encode(look.value.claudeSession, "UTF-8")
         val r = req("GET", "/claude?session=$sid") ?: return
         claudeActive.value = r.optBoolean("active")
@@ -353,12 +356,53 @@ object Pc {
         claude.value = (0 until a.length()).map { a.getJSONObject(it) }.map {
             ClaudeItem(it.optString("role"), it.optString("kind"), it.optString("text"))
         }
+        val pp = pendingPrompt.value
+        if (pp.isNotBlank() && claude.value.any { it.role == "user" && it.text.trim().startsWith(pp.trim().take(40)) }) pendingPrompt.value = ""
     }
 
     suspend fun refreshSessions() {
         val a = req("GET", "/claude/sessions")?.optJSONArray("sessions") ?: return
         sessions.value = (0 until a.length()).map { a.getJSONObject(it) }.map {
-            ClaudeSession(it.optString("id"), it.optString("title"), it.optString("project"), it.optLong("mtime"), it.optBoolean("active"))
+            ClaudeSession(it.optString("id"), it.optString("title"), it.optString("project"), it.optLong("mtime"), it.optBoolean("active"),
+                it.optBoolean("chat"), it.optString("preview"))
         }
     }
+
+    // ---- talking to Claude (Claude Code on the PC answers; the feed shows it live)
+
+    val claudeRunning = MutableStateFlow(false)
+    val claudeError = MutableStateFlow("")
+    /** What you just sent, shown at once until it appears in the session file. */
+    val pendingPrompt = MutableStateFlow("")
+
+    /** [session] "" = new discussion. [mode]: "chat" (talks, changes nothing) or "code" (may edit files). */
+    suspend fun sendClaude(text: String, session: String, mode: String): Boolean {
+        claudeError.value = ""
+        pendingPrompt.value = text
+        val r = req("POST", "/claude/send", JSONObject().put("text", text).put("session", session).put("mode", mode), timeout = 15000)
+        if (r == null || !r.optBoolean("ok", true)) {
+            claudeError.value = r?.optString("error")?.ifBlank { null } ?: "Le PC n'a pas pu lancer Claude"
+            pendingPrompt.value = ""
+            return false
+        }
+        claudeRunning.value = true
+        if (session.isBlank()) {   // follow the new discussion as soon as it has a file
+            repeat(40) {
+                kotlinx.coroutines.delay(500)
+                val st = req("GET", "/claude/status")
+                val id = st?.optString("session").orEmpty()
+                if (id.isNotBlank()) { setLook(look.value.copy(claudeSession = id)); return true }
+            }
+        } else if (look.value.claudeSession != session) setLook(look.value.copy(claudeSession = session))
+        return true
+    }
+
+    suspend fun pollClaude() {
+        val st = req("GET", "/claude/status") ?: return
+        claudeRunning.value = st.optBoolean("running")
+        val e = st.optString("error")
+        if (!claudeRunning.value && e.isNotBlank()) claudeError.value = e
+    }
+
+    suspend fun stopClaude() { req("POST", "/claude/stop", JSONObject()); claudeRunning.value = false }
 }

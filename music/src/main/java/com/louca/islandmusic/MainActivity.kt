@@ -13,6 +13,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
@@ -1829,15 +1831,26 @@ private fun toast(ctx: Context, t: String) = android.widget.Toast.makeText(ctx, 
 
 /** Which PC sheet is open (shown above everything, like the mixer). */
 private object PcUi {
-    val edit = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)   // index, or -1 for a new key
     val guide = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** Conversation picker. */
+    val sessions = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** Claude full screen. */
+    val claudeFull = kotlinx.coroutines.flow.MutableStateFlow(false)
 }
 
 @Composable
 private fun PcSheets() {
-    val edit by PcUi.edit.collectAsState()
     val guide by PcUi.guide.collectAsState()
+    val picker by PcUi.sessions.collectAsState()
+    val full by PcUi.claudeFull.collectAsState()
 
+    AnimatedVisibility(full, enter = fadeIn(tween(200)) + androidx.compose.animation.slideInVertically { it / 6 }, exit = fadeOut(tween(200))) {
+        BackHandler { PcUi.claudeFull.value = false }
+        Column(Modifier.fillMaxSize().background(Color(0xF20C0C0E)).windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(12.dp)) {
+            ClaudeFeed(Modifier.weight(1f), full = true)
+        }
+    }
+    AnimatedVisibility(picker, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { SessionPicker { PcUi.sessions.value = false } }
     AnimatedVisibility(guide, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { ClaudeGuide { PcUi.guide.value = false } }
 }
 
@@ -2262,52 +2275,158 @@ private fun mdLite(src: String): androidx.compose.ui.text.AnnotatedString = andr
     }
 }
 
-/** The Claude Code session running on the PC, live: what you asked, what it says, what it does. */
+/** Conversations on the PC: discussions (started from the phone) and code sessions, newest first. */
 @Composable
-private fun ClaudeFeed(modifier: Modifier) {
+private fun SessionPicker(close: () -> Unit) {
+    val sessions by Pc.sessions.collectAsState()
+    val look by Pc.look.collectAsState()
+    var tab by remember { mutableStateOf("all") }
+    LaunchedEffect(Unit) { while (true) { Pc.refreshSessions(); delay(4000) } }
+    Sheet(close) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Conversations", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Pill("＋ Nouvelle", Green, Color.Black) { Pc.setLook(look.copy(claudeSession = "new")); close(); PcUi.claudeFull.value = true }
+        }
+        Chips(listOf("all" to "Toutes", "chat" to "Discussions", "code" to "Code"), tab) { tab = it }
+        SessionRow("Automatique", "suit la conversation la plus récente", look.claudeSession.isBlank(), false) { Pc.setLook(look.copy(claudeSession = "")); close() }
+        sessions.filter { tab == "all" || (tab == "chat") == it.chat }.forEach { c ->
+            val sel = look.claudeSession == c.id
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = if (sel) .16f else .05f))
+                    .clickable { Pc.setLook(look.copy(claudeSession = c.id)); close() }.padding(12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(Modifier.padding(top = 5.dp).size(8.dp).clip(RoundedCornerShape(4.dp)).background(if (c.active) Color(0xFFD97757) else Color.White.copy(alpha = .25f)))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(c.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (c.preview.isNotBlank()) Text(c.preview, color = Color.White.copy(alpha = .6f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text((if (c.chat) "Discussion" else "Code · ${c.project}") + " · " + agoFr(c.mtime), color = Color.White.copy(alpha = .4f), fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The Claude conversation, live — and you can answer it. Messages go to Claude Code on the PC
+ * (it resumes the conversation, or starts a new discussion), and its answer streams in here.
+ */
+@Composable
+private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
     val all by Pc.claude.collectAsState()
     val active by Pc.claudeActive.collectAsState()
     val title by Pc.claudeTitle.collectAsState()
     val look by Pc.look.collectAsState()
-    val items = if (look.claudeTools) all else all.filter { it.kind != "tool" }
+    val running by Pc.claudeRunning.collectAsState()
+    val err by Pc.claudeError.collectAsState()
+    val pending by Pc.pendingPrompt.collectAsState()
+    val sessions by Pc.sessions.collectAsState()
+    val isNew = look.claudeSession == "new"
+    val items = if (isNew) emptyList() else if (look.claudeTools) all else all.filter { it.kind != "tool" }
     val fs = look.claudeSize
     val state = rememberLazyListState()
-    LaunchedEffect(items.size) { if (items.isNotEmpty()) state.animateScrollToItem(items.lastIndex) }
+    val scope = rememberCoroutineScope()
+    var draft by remember { mutableStateOf("") }
+    val cur = sessions.firstOrNull { it.id == look.claudeSession }
+    var mode by remember(look.claudeSession) { mutableStateOf(if (isNew || cur?.chat == true) "chat" else "code") }
+    var expanded by remember { mutableStateOf(setOf<Int>()) }
+    LaunchedEffect(Unit) { Pc.refreshSessions() }
+    LaunchedEffect(running) { while (running) { delay(1500); Pc.pollClaude() } }
+    LaunchedEffect(items.size, pending, running) { val n = items.size + (if (pending.isNotBlank()) 1 else 0) + (if (running) 1 else 0); if (n > 0) state.animateScrollToItem(n - 1) }
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = .07f)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val pulse by rememberInfiniteTransition(label = "cp").animateFloat(.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "cpa")
-            Box(Modifier.size(8.dp).graphicsLayer { alpha = if (active) pulse else .4f }.clip(RoundedCornerShape(4.dp)).background(if (active) Color(0xFFD97757) else Color.White))
+            val live = active || running
+            Box(Modifier.size(8.dp).graphicsLayer { alpha = if (live) pulse else .4f }.clip(RoundedCornerShape(4.dp)).background(if (live) Color(0xFFD97757) else Color.White))
             Spacer(Modifier.width(8.dp))
-            Text("Claude" + (if (title.isNotBlank()) " · $title" else "") + (if (look.claudeSession.isNotBlank()) " · épinglée" else ""),
-                color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Text(if (active) "en cours" else "en pause", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Choisir une conversation") { PcUi.sessions.value = true }) {
+                Text(when { isNew -> "Nouvelle discussion"; cur != null -> cur.title; else -> "Claude" + (if (title.isNotBlank()) " · $title" else "") },
+                    color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text((if (look.claudeSession.isBlank()) "la plus récente" else if (isNew) "écris ton premier message" else if (cur?.chat == true) "discussion" else "code · ${cur?.project ?: title}") + "  ▾",
+                    color = Color.White.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1)
+            }
+            Box(Modifier.size(30.dp).clip(RoundedCornerShape(15.dp)).background(Color.White.copy(alpha = .1f))
+                .clickable(onClickLabel = if (full) "Réduire" else "Plein écran") { PcUi.claudeFull.value = !full }, contentAlignment = Alignment.Center) {
+                androidx.compose.material3.Icon(if (full) MIcons.Rounded.CloseFullscreen else MIcons.Rounded.OpenInFull, null, tint = Color.White, modifier = Modifier.size(16.dp))
+            }
             Spacer(Modifier.width(6.dp))
-            Box(Modifier.size(28.dp).clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = .1f)).clickable(onClickLabel = "Guide") { PcUi.guide.value = true },
+            Box(Modifier.size(30.dp).clip(RoundedCornerShape(15.dp)).background(Color.White.copy(alpha = .1f)).clickable(onClickLabel = "Guide") { PcUi.guide.value = true },
                 contentAlignment = Alignment.Center) { Text("?", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(8.dp))
-        if (items.isEmpty()) Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("Aucune session Claude Code sur ce PC", color = Color.White.copy(alpha = .6f), fontSize = 14.sp)
-            Text("Comment ça marche ?", color = Green, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 6.dp).clickable { PcUi.guide.value = true })
-        }
-        else LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
-            items(items.size) { i ->
-                val it = items[i]
-                when {
-                    it.kind == "tool" -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = .4f)))
-                        Spacer(Modifier.width(8.dp))
-                        Text(it.text, color = Color.White.copy(alpha = .5f), fontSize = (fs - 2).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Num)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (items.isEmpty() && pending.isBlank() && !running) Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(if (isNew) "Demande ce que tu veux à Claude" else "Aucune conversation pour l'instant", color = Color.White.copy(alpha = .6f), fontSize = 14.sp)
+                if (!isNew) Text("Nouvelle discussion", color = Green, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 6.dp).clickable { Pc.setLook(look.copy(claudeSession = "new")) })
+            }
+            else LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+                items(items.size) { i ->
+                    val it = items[i]
+                    val open = i in expanded
+                    val toggle = Modifier.clickable { expanded = if (open) expanded - i else expanded + i }
+                    when {
+                        it.kind == "tool" -> Row(verticalAlignment = Alignment.CenterVertically, modifier = toggle) {
+                            Box(Modifier.size(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = .4f)))
+                            Spacer(Modifier.width(8.dp))
+                            Text(it.text, color = Color.White.copy(alpha = .5f), fontSize = (fs - 2).sp, maxLines = if (open) 12 else 1, overflow = TextOverflow.Ellipsis, style = Num)
+                        }
+                        it.role == "user" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Text(it.text, color = Color.White, fontSize = fs.sp, maxLines = if (open) 100 else 4, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .14f)).then(toggle).padding(horizontal = 12.dp, vertical = 8.dp))
+                        }
+                        else -> Text(mdLite(it.text), color = Color.White.copy(alpha = .88f), fontSize = fs.sp, lineHeight = (fs + 5).sp,
+                            maxLines = if (open || full) 400 else 8, overflow = TextOverflow.Ellipsis, modifier = toggle)
                     }
-                    it.role == "user" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Text(it.text, color = Color.White, fontSize = fs.sp, maxLines = 4, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 280.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .14f)).padding(horizontal = 12.dp, vertical = 8.dp))
+                }
+                if (pending.isNotBlank()) item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Text(pending, color = Color.White, fontSize = fs.sp, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .14f)).padding(horizontal = 12.dp, vertical = 8.dp))
                     }
-                    else -> Text(mdLite(it.text), color = Color.White.copy(alpha = .88f), fontSize = fs.sp, lineHeight = (fs + 5).sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                }
+                if (running) item {
+                    val dots by rememberInfiniteTransition(label = "th").animateFloat(0f, 3f, infiniteRepeatable(tween(1200)), label = "thd")
+                    Text("Claude réfléchit" + ".".repeat(dots.toInt() + 1), color = Color(0xFFD97757), fontSize = (fs - 1).sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
+        if (err.isNotBlank()) Text(err, color = Color(0xFFFF8A80), fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        // answer box
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (mode == "chat") "Discussion" else "Code", color = if (mode == "chat") Color.White else Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 10.dp).clip(RoundedCornerShape(12.dp))
+                    .background(if (mode == "chat") Color.White.copy(alpha = .12f) else Color(0xFFD97757))
+                    .clickable(onClickLabel = "Changer de mode") { mode = if (mode == "chat") "code" else "chat" }.padding(horizontal = 10.dp, vertical = 6.dp))
+            OutlinedTextField(
+                draft, { draft = it }, maxLines = if (full) 6 else 3,
+                // on the small panel, typing opens Claude full screen (room for the keyboard and the answer)
+                modifier = Modifier.weight(1f).onFocusChanged { f -> if (f.isFocused && !full) PcUi.claudeFull.value = true },
+                placeholder = { Text(if (running) "Claude répond…" else "Écrire à Claude", fontSize = 14.sp) },
+                textStyle = TextStyle(fontSize = 15.sp, color = Color.White), shape = RoundedCornerShape(20.dp),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color(0xFFD97757), unfocusedBorderColor = Color.White.copy(alpha = .15f)),
+            )
+            val canSend = draft.isNotBlank() && !running
+            Box(
+                Modifier.padding(bottom = 4.dp).size(44.dp).clip(RoundedCornerShape(22.dp))
+                    .background(if (running) Color.White.copy(alpha = .15f) else if (canSend) Color(0xFFD97757) else Color.White.copy(alpha = .08f))
+                    .clickable(enabled = canSend || running, onClickLabel = if (running) "Arrêter" else "Envoyer") {
+                        if (running) scope.launch { Pc.stopClaude() }
+                        else {
+                            val t = draft.trim(); draft = ""
+                            val sid = if (isNew) "" else look.claudeSession.ifBlank { sessions.firstOrNull()?.id.orEmpty() }
+                            scope.launch { Pc.sendClaude(t, sid, mode) }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                androidx.compose.material3.Icon(if (running) MIcons.Rounded.Stop else MIcons.AutoMirrored.Rounded.Send, null, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
+        if (mode == "code" && !full) Unit
+        if (mode == "code") Text("Mode Code : Claude peut modifier des fichiers dans le dossier du projet.", color = Color.White.copy(alpha = .4f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
     }
 }
 

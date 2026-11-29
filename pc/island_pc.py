@@ -675,6 +675,8 @@ PROJECTS = os.path.join(os.path.expanduser("~"), ".claude", "projects")
 
 
 def _first_prompt(path):
+    """(title, project name, working folder) of a session."""
+    title, cwd = "", ""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for _ in range(400):
@@ -685,33 +687,151 @@ def _first_prompt(path):
                     e = json.loads(line)
                 except Exception:
                     continue
-                if e.get("type") == "user":
+                cwd = cwd or e.get("cwd", "")
+                if e.get("type") == "user" and not title:
                     c = (e.get("message") or {}).get("content")
                     t = c if isinstance(c, str) else next((b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"), "")
                     t = t.strip()
                     if t and not t.startswith("<"):
-                        return t[:90], os.path.basename(e.get("cwd", ""))
+                        title = t[:90]
+                if title and cwd:
+                    break
     except Exception:
         pass
-    return "", ""
+    return title, os.path.basename(cwd.rstrip("\\/")), cwd
+
+
+def _last_reply(path):
+    """Beginning of Claude's last answer, for the list."""
+    try:
+        for line in reversed(_tail_lines(path, 120_000)):
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            if e.get("type") == "assistant":
+                c = (e.get("message") or {}).get("content") or []
+                for b in c if isinstance(c, list) else [{"type": "text", "text": c}]:
+                    if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip():
+                        return " ".join(b["text"].split())[:140]
+    except Exception:
+        pass
+    return ""
 
 
 _sess_cache = {}
+
+
+_reply_cache = {}
+CHATS_DIR = os.path.join(os.path.expanduser("~"), "IslandChats")   # where the phone's "Discussions" live
 
 
 def claude_sessions():
     files = glob.glob(os.path.join(PROJECTS, "*", "*.jsonl"))
     files.sort(key=os.path.getmtime, reverse=True)
     out = []
-    for f in files[:20]:
+    for f in files[:40]:
         st = os.stat(f)
         if f not in _sess_cache:
             _sess_cache[f] = _first_prompt(f)
-        title, proj = _sess_cache[f]
+        title, proj, cwd = _sess_cache[f]
+        if _reply_cache.get(f, (0, ""))[0] != st.st_mtime:
+            _reply_cache[f] = (st.st_mtime, _last_reply(f))
+        chat = os.path.normcase(os.path.normpath(cwd or "")) == os.path.normcase(os.path.normpath(CHATS_DIR))
         out.append({"id": os.path.relpath(f, PROJECTS).replace("\\", "/"), "title": title or "Session",
-                    "project": proj or os.path.basename(os.path.dirname(f)), "mtime": int(st.st_mtime),
-                    "active": time.time() - st.st_mtime < 60})
+                    "project": "Discussion" if chat else (proj or os.path.basename(os.path.dirname(f))),
+                    "mtime": int(st.st_mtime), "active": time.time() - st.st_mtime < 60,
+                    "chat": chat, "preview": _reply_cache[f][1]})
     return out
+
+
+# ------------------------------------------------------------------ talk to Claude from the phone (through Claude Code)
+
+CLAUDE_RUN = {"proc": None, "session": "", "error": "", "new": ""}
+
+
+def claude_exe():
+    import shutil
+    for n in ("claude", "claude.exe", "claude.cmd"):
+        p = shutil.which(n)
+        if p:
+            return p
+    for p in (os.path.expanduser(r"~\.local\bin\claude.exe"), os.path.join(os.environ.get("APPDATA", ""), "npm", "claude.cmd")):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def claude_running():
+    p = CLAUDE_RUN["proc"]
+    return p is not None and p.poll() is None
+
+
+def claude_send(text: str, session: str = "", mode: str = "chat"):
+    """Sends a message: continues a session (claude -p --resume <id>) or starts a new discussion.
+    The answer is written by Claude Code into the session file, so the live feed shows it as it comes."""
+    if claude_running():
+        raise RuntimeError("Claude est déjà en train de répondre")
+    exe = claude_exe()
+    if not exe:
+        raise RuntimeError("Claude Code n'est pas installé sur ce PC")
+    args = ["-p", "--output-format", "stream-json", "--verbose",
+            "--permission-mode", "acceptEdits" if mode == "code" else "plan"]
+    cwd = CHATS_DIR
+    if session:
+        f = session_file(session)
+        if not f:
+            raise RuntimeError("conversation introuvable")
+        args += ["--resume", os.path.basename(f)[:-6]]
+        if f not in _sess_cache:
+            _sess_cache[f] = _first_prompt(f)
+        cwd = _sess_cache[f][2] or CHATS_DIR
+    os.makedirs(CHATS_DIR, exist_ok=True)
+    if not os.path.isdir(cwd):
+        cwd = CHATS_DIR
+    cmd = (["cmd", "/c", exe] if exe.lower().endswith((".cmd", ".bat")) else [exe]) + args
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI", "_MEI"))}
+    p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         creationflags=0x08000000, env=env)
+    p.stdin.write(text.encode("utf-8"))
+    p.stdin.close()
+    CLAUDE_RUN.update(proc=p, session=session, error="", new="")
+
+    def watch():
+        err = ""
+        for raw in p.stdout:
+            try:
+                e = json.loads(raw.decode("utf-8", "replace"))
+            except Exception:
+                continue
+            if e.get("type") == "system" and e.get("session_id") and not session:
+                sid = e["session_id"]
+                hit = glob.glob(os.path.join(PROJECTS, "*", sid + ".jsonl"))
+                CLAUDE_RUN["new"] = os.path.relpath(hit[0], PROJECTS).replace("\\", "/") if hit else ""
+                if not hit:
+                    CLAUDE_RUN["pending"] = sid
+            if e.get("type") == "result" and e.get("is_error"):
+                err = str(e.get("result") or e.get("subtype") or "erreur")[:300]
+        p.wait()
+        if not CLAUDE_RUN["new"] and CLAUDE_RUN.get("pending"):
+            hit = glob.glob(os.path.join(PROJECTS, "*", CLAUDE_RUN["pending"] + ".jsonl"))
+            if hit:
+                CLAUDE_RUN["new"] = os.path.relpath(hit[0], PROJECTS).replace("\\", "/")
+        if p.returncode and not err:
+            err = (p.stderr.read().decode("utf-8", "replace").strip() or f"code {p.returncode}")[:300]
+        CLAUDE_RUN["error"] = err
+        if err:
+            log(f"claude: {err}")
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def claude_status():
+    if not CLAUDE_RUN["new"] and CLAUDE_RUN.get("pending"):
+        hit = glob.glob(os.path.join(PROJECTS, "*", CLAUDE_RUN["pending"] + ".jsonl"))
+        if hit:
+            CLAUDE_RUN["new"] = os.path.relpath(hit[0], PROJECTS).replace("\\", "/")
+    return {"running": claude_running(), "session": CLAUDE_RUN["session"] or CLAUDE_RUN["new"],
+            "error": CLAUDE_RUN["error"], "installed": claude_exe() is not None}
 
 
 def session_file(sid: str):
@@ -823,7 +943,7 @@ class H(BaseHTTPRequestHandler):
         try:
             if path == "/hello":
                 self._send(200, {"name": socket.gethostname(), "version": VERSION, "latest": UPDATE["latest"],
-                                 "update": UPDATE["state"], "states": states(), "rev": int(_conf_mtime * 1000) % 2_000_000_000})
+                                 "update": UPDATE["state"], "states": states(), "claude": claude_running(), "rev": int(_conf_mtime * 1000) % 2_000_000_000})
             elif path in ("/", "/ui"):
                 body = EDITOR_HTML.encode("utf-8")
                 self.send_response(200)
@@ -853,6 +973,8 @@ class H(BaseHTTPRequestHandler):
                 self._send(200, {"apps": start_apps()})
             elif path == "/claude/sessions":
                 self._send(200, {"sessions": claude_sessions()})
+            elif path == "/claude/status":
+                self._send(200, claude_status())
             elif path == "/audio":
                 m = master()
                 self._send(200, {"master": round(m.GetMasterVolumeLevelScalar() * 100), "muted": bool(m.GetMute()),
@@ -883,6 +1005,14 @@ class H(BaseHTTPRequestHandler):
                 with open(CONF, "w", encoding="utf-8") as f:
                     json.dump(c, f, ensure_ascii=False, indent=2)
                 fresh()
+            elif self.path == "/claude/send":
+                try:
+                    claude_send(str(b.get("text", "")).strip(), str(b.get("session", "")), str(b.get("mode", "chat")))
+                except RuntimeError as e:
+                    self._send(200, {"ok": False, "error": str(e)}); return
+            elif self.path == "/claude/stop":
+                if claude_running():
+                    CLAUDE_RUN["proc"].kill()
             elif self.path == "/openeditor":  # the phone's "edit on the PC" button
                 open_editor()
             elif self.path == "/update":
