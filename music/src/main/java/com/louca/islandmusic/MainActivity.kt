@@ -1175,8 +1175,13 @@ private fun ClockPage(pb: Playback?, cover: android.graphics.Bitmap?, accent: Co
     var showName by remember { mutableStateOf(false) }
     LaunchedEffect(vp.settledPage) { prefs.edit().putInt("face3", vp.settledPage % n).apply(); showName = true; delay(1400); showName = false }
 
-    Box(Modifier.fillMaxSize()) {
-        androidx.compose.foundation.pager.VerticalPager(vp, Modifier.fillMaxSize(), beyondViewportPageCount = 0, key = { it }) { page ->
+    // centered on the whole screen (not just the space between the status bar and the page dots)
+    var shiftY by remember { mutableFloatStateOf(0f) }
+    Box(Modifier.fillMaxSize().onGloballyPositioned {
+        val root = it.findRootCoordinates().size
+        shiftY = root.height / 2f - it.boundsInRoot().center.y
+    }) {
+        androidx.compose.foundation.pager.VerticalPager(vp, Modifier.fillMaxSize().graphicsLayer { translationY = shiftY }, beyondViewportPageCount = 0, key = { it }) { page ->
             val i = page % n
             val c = colors[i].let { if (it == 0) lerp(accent, Color.White, .2f) else Color(it) }
             val d = FaceData(now, c, landscape, events, calOk, { ask.launch(android.Manifest.permission.READ_CALENDAR) }, pb, cover)
@@ -1316,8 +1321,7 @@ private fun FlipDigit(ch: Char, w: Dp, h: Dp, color: Color) {
 @Composable
 private fun Panel(modifier: Modifier, content: @Composable BoxScope.() -> Unit) =
     Box(
-        modifier.clip(RoundedCornerShape(34.dp)).background(Color.White.copy(alpha = .09f))
-            .border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(34.dp)).padding(18.dp),
+        modifier.padding(18.dp),  // nothing behind the faces: just the page's background
         content = content,
     )
 
