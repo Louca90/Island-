@@ -2950,7 +2950,9 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
                 if (!isNew) Text("Nouvelle discussion", color = Green, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 6.dp).clickable { Pc.setLook(look.copy(claudeSession = "new")) })
             }
-            else LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize().edgeBlur(top = 22.dp, bottom = 14.dp)) {
+            else LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize().then(
+                // the soft edges only when there's room for them: full screen, upright
+                if (full && LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE) Modifier.edgeBlur(top = 16.dp, bottom = 10.dp) else Modifier)) {
                 items(items.size) { i ->
                     val it = items[i]
                     val open = i in expanded
