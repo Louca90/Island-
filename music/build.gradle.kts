@@ -10,8 +10,8 @@ android {
         applicationId = "com.louca.islandmusic"
         minSdk = 31
         targetSdk = 35
-        versionCode = 37
-        versionName = "1.36"
+        versionCode = 38
+        versionName = "1.37"
     }
     signingConfigs {
         create("island") {

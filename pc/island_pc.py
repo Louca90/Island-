@@ -744,7 +744,7 @@ def claude_feed(session: str = ""):
                     continue
                 if b.get("type") == "text" and b.get("text", "").strip():
                     t = b["text"].strip()
-                    if role == "user" and (t.startswith("<") or t.startswith("Caveat:")):
+                    if role == "user" and (t.startswith("<") or t.startswith("Caveat:") or _is_resume_note(t)):
                         continue  # system notes injected into the conversation, not something you wrote
                     items.append({"role": role, "kind": "text", "text": t[:4000]})
                 elif b.get("type") == "tool_use":
@@ -982,7 +982,7 @@ PROJECTS = os.path.join(os.path.expanduser("~"), ".claude", "projects")
 
 def _first_prompt(path):
     """(title, project name, working folder) of a session."""
-    title, cwd = "", ""
+    title, cwd, named = "", "", ""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for _ in range(400):
@@ -994,17 +994,24 @@ def _first_prompt(path):
                 except Exception:
                     continue
                 cwd = cwd or e.get("cwd", "")
+                if e.get("type") in ("custom-title", "summary") and not named:  # a real name for the session
+                    named = (e.get("customTitle") or e.get("summary") or "").strip()[:90]
                 if e.get("type") == "user" and not title:
                     c = (e.get("message") or {}).get("content")
                     t = c if isinstance(c, str) else next((b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"), "")
                     t = t.strip()
-                    if t and not t.startswith("<"):
-                        title = t[:90]
+                    if t and not t.startswith("<") and not _is_resume_note(t):
+                        title = " ".join(t.split())[:90]
                 if title and cwd:
                     break
     except Exception:
         pass
-    return title, os.path.basename(cwd.rstrip("\\/")), cwd
+    return named or title, os.path.basename(cwd.rstrip("\\/")), cwd
+
+
+def _is_resume_note(t):
+    """The long recap Claude Code puts at the top of a session it continued: not something you wrote."""
+    return t.startswith("This session is being continued") or t.startswith("Cette session")
 
 
 def _last_reply(path):

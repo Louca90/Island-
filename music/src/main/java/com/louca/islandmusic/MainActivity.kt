@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import kotlin.math.roundToInt
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.zIndex
@@ -2921,7 +2922,7 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
     var expanded by remember { mutableStateOf(setOf<Int>()) }
     LaunchedEffect(Unit) { Pc.refreshSessions() }
     LaunchedEffect(running) { while (running) { delay(1500); Pc.pollClaude() } }
-    LaunchedEffect(items.size, pending, running) { val n = items.size + (if (pending.isNotBlank()) 1 else 0) + (if (running) 1 else 0); if (n > 0) state.animateScrollToItem(n - 1) }
+    LaunchedEffect(items.size, pending, running) { val n = items.size + (if (pending.isNotBlank()) 1 else 0) + (if (running) 1 else 0); if (n > 0) { state.scrollToItem(n - 1); state.animateScrollBy(1e6f) } }  // the very end of the last answer, not its first line
     Column(modifier.fillMaxWidth().then(if (!full) Modifier.onGloballyPositioned { PcUi.claudeFrom = it.boundsInRoot() } else Modifier)
         .clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = .07f)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
