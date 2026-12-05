@@ -446,6 +446,12 @@ object Pc {
 
     suspend fun screenOff() = req("POST", "/screen/off", JSONObject()) != null
 
+    /** Brings a key's app to the front on the PC (instead of opening or closing it). */
+    suspend fun focusApp(index: Int) = req("POST", "/focus", JSONObject().put("id", index))?.optBoolean("ok") == true
+
+    /** Brings one window to the front. */
+    suspend fun focusWindow(id: Long) = req("POST", "/focus", JSONObject().put("hwnd", id))?.optBoolean("ok") == true
+
     // ---- projects (folders in Louca on the PC)
 
     data class Project(val name: String, val last: Long)

@@ -110,6 +110,12 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -351,23 +357,23 @@ private fun Bullet(t: String) = Row {
 @Composable
 private fun Pill(label: String, bg: Color, fg: Color, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var down by remember { mutableStateOf(false) }
-    val sc by animateFloatAsState(if (down) .95f else 1f, spring(1f, 900f), label = "p")
+    val click by rememberUpdatedState(onClick)  // the latest one: labels like « Couper / Rétablir » change between taps
+    val bgA by animateColorAsState(bg, tween(260), label = "pbg")
     Box(
-        modifier.heightIn(min = 46.dp).graphicsLayer { scaleX = sc; scaleY = sc; alpha = if (enabled) 1f else .4f }
-            .clip(RoundedCornerShape(23.dp)).background(bg)
-            .pointerInput(enabled) { if (enabled) detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { onClick() }) }
+        modifier.heightIn(min = 46.dp).jelly(down).graphicsLayer { alpha = if (enabled) 1f else .4f }
+            .clip(RoundedCornerShape(23.dp)).background(bgA)
+            .pointerInput(enabled) { if (enabled) detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { click() }) }
             .padding(horizontal = 22.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(label, color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+    ) { BlurSwap(label) { Text(it, color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) } }
 }
 
 @Composable
 private fun Tap(size: Dp, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     var down by remember { mutableStateOf(false) }
-    val sc by animateFloatAsState(if (down) .88f else 1f, spring(1f, 900f), label = "tap")
     val click by rememberUpdatedState(onClick)
     Box(
-        modifier.size(size).graphicsLayer { scaleX = sc; scaleY = sc }
+        modifier.size(size).jelly(down, 1.4f)
             .semantics { contentDescription = label; role = Role.Button }
             .pointerInput(Unit) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { click() }) },
         contentAlignment = Alignment.Center, content = content,
@@ -425,9 +431,12 @@ private fun PlayerScreen() {
     }
 
     Box(Modifier.fillMaxSize()) {
-        DepthBackdrop(cover, accent, pb?.playing == true)
         // swipe sideways: player · big clock & calendar · library
         val pager = androidx.compose.foundation.pager.rememberPagerState(pageCount = { 4 })
+        // the player has the living cover background; every other page sits on one calm, still background
+        val still by remember { derivedStateOf { (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, 1f) } }
+        if (still < 1f) DepthBackdrop(cover, accent, pb?.playing == true)
+        if (still > 0f) StillBackdrop(Modifier.graphicsLayer { alpha = still })
         PcLink()
         val goPage by AppUi.goPage.collectAsState()
         LaunchedEffect(goPage) { if (goPage >= 0) { pager.animateScrollToPage(goPage); AppUi.goPage.value = -1 } }
@@ -674,8 +683,8 @@ private fun TitleRow(t: Track) {
     val liked by Spotify.liked.collectAsState()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Marquee(t.name, Color.White, 22.sp, FontWeight.Bold)
-            Marquee(t.artists.joinToString(", "), Color.White.copy(alpha = .62f), 16.sp)
+            BlurSwap(t.name) { Marquee(it, Color.White, 22.sp, FontWeight.Bold) }
+            BlurSwap(t.artists.joinToString(", ")) { Marquee(it, Color.White.copy(alpha = .62f), 16.sp) }
         }
         Tap(46.dp, if (liked == true) "Retirer des titres likés" else "Ajouter aux titres likés", { Spotify.toggleLike() }) {
             HeartIcon(liked == true, Color.White.copy(alpha = .6f), Green, 26.dp)
@@ -1790,8 +1799,8 @@ private fun MiniPlayer(pb: Playback?, cover: android.graphics.Bitmap?) {
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Marquee(t.name, Color.White, 15.sp, FontWeight.SemiBold)
-            Marquee(t.artists.joinToString(", "), Color.White.copy(alpha = .6f), 13.sp)
+            BlurSwap(t.name) { Marquee(it, Color.White, 15.sp, FontWeight.SemiBold) }
+            BlurSwap(t.artists.joinToString(", ")) { Marquee(it, Color.White.copy(alpha = .6f), 13.sp) }
         }
         Tap(48.dp, if (pb.playing) "Pause" else "Lecture", { Spotify.playPause() }) { PlayPauseIcon(pb.playing, Color.White, 26.dp) }
     }
@@ -1837,7 +1846,7 @@ private fun SwitchRow(title: String, sub: String?, on: Boolean, set: (Boolean) -
             Text(title, color = Color.White, fontSize = 15.sp)
             if (sub != null) Text(sub, color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
         }
-        androidx.compose.material3.Switch(on, set)
+        LiquidSwitch(on, set)
     }
 }
 
@@ -1963,9 +1972,11 @@ private fun SettingsScreen(close: () -> Unit) {
     val p = remember { androidx.compose.animation.core.Animatable(0f) }
     fun back() { scope.launch { p.animateTo(0f, spring(.92f, 380f)); openG = -1 } }
     BackHandler { if (openG >= 0) back() else close() }
-    Box(Modifier.fillMaxSize().background(Color(0xFF0C0C0E))) {
+    Box(Modifier.fillMaxSize()) {
+        StillBackdrop(Modifier)
         Column(
-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
+            Modifier.align(Alignment.TopCenter).widthIn(max = 680.dp).fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+                .edgeBlur(top = 10.dp, bottom = 24.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp).graphicsLayer { alpha = 1f - p.value.coerceIn(0f, 1f) }) {
@@ -1978,7 +1989,7 @@ private fun SettingsScreen(close: () -> Unit) {
             }
             val shift = with(LocalDensity.current) { 260.dp.toPx() }
             groups.forEachIndexed { i, g ->
-                SetRow(g, Modifier.onGloballyPositioned { rowBounds[i] = it.boundsInRoot() }.graphicsLayer {
+                SetRow(g, Modifier.enterBlur(i).onGloballyPositioned { rowBounds[i] = it.boundsInRoot() }.graphicsLayer {
                     if (openG >= 0) {
                         val pv = p.value
                         if (i == openG) alpha = 0f
@@ -1995,12 +2006,15 @@ private fun SettingsScreen(close: () -> Unit) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val to = androidx.compose.ui.geometry.Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
                 val pv = p.value
-                MorphCard(rowBounds[openG] ?: to, to, pv, 24.dp, 0.dp, lerp(Color(0xFF1A1A1D), Color(0xFF0C0C0E), pv.coerceIn(0f, 1f))) {
+                MorphCard(rowBounds[openG] ?: to, to, pv, 24.dp, 0.dp, lerp(Color(0xFF26262B), Color(0xF20B0D12), pv.coerceIn(0f, 1f))) {
                     val inA = ((pv - .45f) / .55f).coerceIn(0f, 1f)
-                    if (inA < 1f) Box(Modifier.graphicsLayer { alpha = 1f - inA }) { SetRow(g, Modifier) { } }
+                    val icA = (1f - pv.coerceIn(0f, 1f) / .3f).coerceIn(0f, 1f)
+                    if (icA > 0f) Box(Modifier.align(Alignment.Center).graphicsLayer { alpha = icA }.focusIn(icA, 12.dp)) {
+                        androidx.compose.material3.Icon(g.icon, null, tint = g.color, modifier = Modifier.size(30.dp))
+                    }
                     if (inA > 0f) Column(
-                        Modifier.fillMaxSize().graphicsLayer { alpha = inA; translationY = (1f - inA) * 50f }
-                            .windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
+                        Modifier.fillMaxSize().graphicsLayer { alpha = inA; translationY = (1f - inA) * 40f }.focusIn(inA)
+                            .windowInsetsPadding(WindowInsets.safeDrawing).edgeBlur(top = 10.dp, bottom = 24.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2251,8 +2265,16 @@ private fun WindowViewer() {
         // title + actions, fading in once it's big
         Column(Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 18.dp, start = 20.dp, end = 20.dp)
             .graphicsLayer { alpha = ((k - .55f) / .45f).coerceIn(0f, 1f); translationY = (1f - k) * -40f }) {
-            Text(w.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(w.exe.removeSuffix(".exe") + " · en direct", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(w.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(w.exe.removeSuffix(".exe") + " · en direct", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+                }
+                val cx = LocalContext.current
+                Pill("Premier plan", Color.White.copy(alpha = .12f), Color.White) {
+                    scope.launch { toast(cx, if (Pc.focusWindow(w.id)) "Fenêtre au premier plan sur le PC" else "Le PC n'a pas pu l'afficher") }
+                }
+            }
         }
         // the window itself
         Box(
@@ -2322,7 +2344,7 @@ private fun DeckPage(landscape: Boolean) {
         Reconnecting(online == false)
         Spacer(Modifier.height(10.dp))
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            androidx.compose.foundation.pager.VerticalPager(vp, Modifier.fillMaxSize(), pageSpacing = 16.dp, beyondViewportPageCount = 1) { pg ->
+            androidx.compose.foundation.pager.VerticalPager(vp, Modifier.fillMaxSize().edgeBlur(top = 18.dp, bottom = 18.dp), pageSpacing = 16.dp, beyondViewportPageCount = 0) { pg ->
                 val name = all[pg % n]
                 val shown = buttons.withIndex().filter { it.value.page == name || (name.isBlank() && it.value.page !in pages && it.value.page.isNotBlank()) }
                 androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
@@ -2332,7 +2354,12 @@ private fun DeckPage(landscape: Boolean) {
                 ) {
                     items(shown.size, span = { k -> androidx.compose.foundation.lazy.grid.GridItemSpan(if (shown[k].value.wide) minOf(2, maxLineSpan) else 1) }) { k ->
                         val (i, bt) = shown[k]
-                        DeckKey(i, bt, look.style, false, states, onHold = if (bt.hasHold) ({ Pc.press(i, hold = true) }) else null) {
+                        val appOpen = bt.isAppKey && states["app:$i"] == true
+                        DeckKey(i, bt, look.style, false, states, onHold = when {
+                            appOpen -> ({ Pc.focusApp(i) })            // already open: just bring it to the front
+                            bt.hasHold -> ({ Pc.press(i, hold = true) })
+                            else -> null
+                        }) {
                             if (bt.type == "toggle") { Pc.toggle(bt.target); true }
                             else { if (bt.isAppKey) Pc.flipApp(i); Pc.press(i) }
                         }
@@ -2554,7 +2581,6 @@ private fun DeckKey(
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(armed) { if (armed) { delay(3000); armed = false } }
     LaunchedEffect(result) { if (result != null) { delay(900); result = null } }
-    val sc by animateFloatAsState(if (down) .92f else 1f, spring(.5f, 700f), label = "dk")
     val glow by animateFloatAsState(if (down || busy) 1f else 0f, tween(160), label = "dg")
     val flash by animateFloatAsState(if (result != null) 1f else 0f, tween(180), label = "fl")
     val lit = toggleLit(b, states, index)
@@ -2568,6 +2594,8 @@ private fun DeckKey(
     val bg = lerp(Color.White.copy(alpha = .05f), base, .25f + .75f * litF)
     val fg = if (style == "solid" && litF > .5f && WidgetStyle.lum(b.color) > .6f) Color.Black else Color.White
     val needsConfirm = b.confirm || b.type == "power"
+    val tapNow by rememberUpdatedState(onTap)
+    val holdNow by rememberUpdatedState(onHold)
     var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     val kind = if (editing || index < 0) null else morphKind(b)
     fun fire(hold: Boolean) {
@@ -2575,23 +2603,24 @@ private fun DeckKey(
             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
             PcUi.key.value = KeyOpen(index, b, bounds, kind, lit); return
         }
-        val f = if (hold) onHold ?: return else onTap
+        val f = if (hold) holdNow ?: return else tapNow
         busy = true
         haptic.performHapticFeedback(if (hold) androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress else androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
         scope.launch { result = runCatching { f() }.getOrDefault(false); busy = false }
     }
+    val fireNow by rememberUpdatedState<(Boolean) -> Unit>({ h -> fire(h) })
     val opened by PcUi.key.collectAsState()
     val hidden = opened?.index == index && kind != null
-    Box(Modifier.then(if (b.wide) Modifier.aspectRatio(2.08f) else Modifier.aspectRatio(1f)).onGloballyPositioned { bounds = it.boundsInRoot() }
-        .graphicsLayer { scaleX = sc; scaleY = sc; alpha = if (hidden) 0f else 1f }) {
+    Box(Modifier.then(if (b.wide) Modifier.aspectRatio(2.08f) else Modifier.aspectRatio(1f)).enterBlur(index % 12).onGloballyPositioned { bounds = it.boundsInRoot() }
+        .jelly(down).graphicsLayer { alpha = if (hidden) 0f else 1f }) {
         Box(
             Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(bg)
                 .then(if (style == "outline") Modifier.border(2.dp, col.copy(alpha = .4f + .6f * litF), RoundedCornerShape(22.dp)) else Modifier)
                 .pointerInput(b, editing, armed, onHold != null) {
                     detectTapGestures(
                         onPress = { down = true; tryAwaitRelease(); down = false },
-                        onLongPress = if (onHold != null) ({ fire(true) }) else null,
-                        onTap = { if (!editing && needsConfirm && !armed) armed = true else { armed = false; fire(false) } },
+                        onLongPress = if (onHold != null) ({ fireNow(true) }) else null,
+                        onTap = { if (!editing && needsConfirm && !armed) armed = true else { armed = false; fireNow(false) } },
                     )
                 }
                 .semantics { contentDescription = b.label + (if (lit != null) if (lit) ", activé" else ", désactivé" else "") + (if (onHold != null) ", appui long : autre action" else ""); role = Role.Button }
@@ -2916,7 +2945,7 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
                 if (!isNew) Text("Nouvelle discussion", color = Green, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 6.dp).clickable { Pc.setLook(look.copy(claudeSession = "new")) })
             }
-            else LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+            else LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize().edgeBlur(top = 22.dp, bottom = 14.dp)) {
                 items(items.size) { i ->
                     val it = items[i]
                     val open = i in expanded
@@ -3252,24 +3281,43 @@ private fun morphKind(b: DeckButton): String? = when {
     else -> null
 }
 
-/** A card that goes from [from] to [to] as [p] goes 0 → 1 (springs may overshoot a little). */
+/**
+ * A card that goes from [from] to [to] as [p] goes 0 → 1, like a drop of water: first it pulls itself
+ * round (a little ball where you touched), then it spreads out to its full size. Springs overshoot a bit.
+ */
 @Composable
 private fun MorphCard(
     from: androidx.compose.ui.geometry.Rect, to: androidx.compose.ui.geometry.Rect, p: Float,
     fromR: Dp, toR: Dp, color: Color, content: @Composable BoxScope.() -> Unit,
 ) {
     val d = LocalDensity.current
-    fun l(a: Float, b: Float) = a + (b - a) * p
-    val w = l(from.width, to.width).coerceAtLeast(1f); val h = l(from.height, to.height).coerceAtLeast(1f)
-    val r = with(d) { (fromR + (toR - fromR) * p.coerceIn(0f, 1f)).toPx() }
+    // the drop: round, a bit bigger than the short side of what was touched, a little toward where it's going
+    val side = (minOf(from.width, from.height) * 1.15f).coerceIn(with(d) { 56.dp.toPx() }, with(d) { 150.dp.toPx() })
+    val c = androidx.compose.ui.geometry.Offset(from.center.x + (to.center.x - from.center.x) * .18f, from.center.y + (to.center.y - from.center.y) * .18f)
+    val drop = androidx.compose.ui.geometry.Rect(c.x - side / 2, c.y - side / 2, c.x + side / 2, c.y + side / 2)
+    val q = .28f
+    val (a, b, t, ra, rb) = if (p < q) {
+        val k = FastOutSlowInEasing.transform((p / q).coerceIn(0f, 1f))
+        Quint(from, drop, k, with(d) { fromR.toPx() }, side / 2)
+    } else Quint(drop, to, (p - q) / (1f - q), side / 2, with(d) { toR.toPx() })
+    fun l(x: Float, y: Float) = x + (y - x) * t
+    val w = l(a.width, b.width).coerceAtLeast(1f); val h = l(a.height, b.height).coerceAtLeast(1f)
+    val r = (ra + (rb - ra) * t.coerceIn(0f, 1f)).coerceAtMost(minOf(w, h) / 2)
     Box(
-        Modifier.offset { IntOffset(l(from.left, to.left).roundToInt(), l(from.top, to.top).roundToInt()) }
+        Modifier.offset { IntOffset(l(a.left, b.left).roundToInt(), l(a.top, b.top).roundToInt()) }
             .size(with(d) { w.toDp() }, with(d) { h.toDp() })
             .graphicsLayer { shape = RoundedCornerShape(r); clip = true; shadowElevation = 28f * p.coerceIn(0f, 1f) }
-            .background(color),
+            .background(color)
+            .border(1.dp, Color.White.copy(alpha = .1f * p.coerceIn(0f, 1f)), RoundedCornerShape(r)),
         content = content,
     )
 }
+
+private data class Quint(val a: androidx.compose.ui.geometry.Rect, val b: androidx.compose.ui.geometry.Rect, val t: Float, val ra: Float, val rb: Float)
+
+/** Content that comes into focus as [a] goes 0 → 1 (blurred, then sharp). */
+private fun Modifier.focusIn(a: Float, max: Dp = 18.dp): Modifier =
+    if (a >= .99f) this else this.blur(max * (1f - a.coerceIn(0f, 1f)), BlurredEdgeTreatment.Unbounded)
 
 @Composable
 private fun KeyMorph() {
@@ -3297,9 +3345,11 @@ private fun KeyMorph() {
         MorphCard(k.from, to, pv, 22.dp, 40.dp, lerp(col.copy(alpha = .4f), lerp(col, Color(0xFF0C0C0E), .45f), pc)) {
             val inA = ((pv - .55f) / .45f).coerceIn(0f, 1f)
             // the key's icon, while it's still small
-            if (inA < 1f) Box(Modifier.align(Alignment.Center).graphicsLayer { alpha = 1f - inA }) { KeyBadge(k.index, k.b, "tile", 44.dp) }
+            val icA = (1f - pv.coerceIn(0f, 1f) / .4f).coerceIn(0f, 1f)
+            if (icA > 0f) Box(Modifier.align(Alignment.Center).graphicsLayer { alpha = icA }.focusIn(icA, 14.dp)) { KeyBadge(k.index, k.b, "tile", 44.dp) }
             if (inA > 0f) Column(
-                Modifier.fillMaxSize().graphicsLayer { alpha = inA; translationY = (1f - inA) * 60f }.pointerInput(Unit) { detectTapGestures { } }.padding(22.dp),
+                Modifier.fillMaxSize().graphicsLayer { alpha = inA; translationY = (1f - inA) * 40f; val s = .92f + .08f * inA; scaleX = s; scaleY = s }
+                    .focusIn(inA).pointerInput(Unit) { detectTapGestures { } }.padding(22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(k.b.label, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -3442,9 +3492,149 @@ private fun ClaudeMorph(full: Boolean) {
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = pv.coerceIn(0f, 1f) }.background(Color(0x99000000)))
         MorphCard(from, to, pv, 24.dp, 0.dp, lerp(Color(0xFF1E1E21), Color(0xFF0C0C0E), pv.coerceIn(0f, 1f))) {
             val inA = ((pv - .45f) / .55f).coerceIn(0f, 1f)
-            if (inA > 0f) Column(Modifier.fillMaxSize().graphicsLayer { alpha = inA }.windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(12.dp)) {
+            if (inA > 0f) Column(Modifier.fillMaxSize().graphicsLayer { alpha = inA }.focusIn(inA).windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(12.dp)) {
                 ClaudeFeed(Modifier.weight(1f), full = true)
             }
         }
     }
+}
+
+// ---- small liquid touches used everywhere
+
+/** Pressed: the thing squashes a little like a drop; let go: it wobbles back into shape. */
+@Composable
+private fun Modifier.jelly(down: Boolean, amount: Float = 1f): Modifier {
+    val press = spring<Float>(.75f, 1100f)
+    val release = spring<Float>(.32f, 420f)
+    val sx by animateFloatAsState(if (down) 1f + .035f * amount else 1f, if (down) press else release, label = "jx")
+    val sy by animateFloatAsState(if (down) 1f - .075f * amount else 1f, if (down) press else release, label = "jy")
+    return this.graphicsLayer { scaleX = sx; scaleY = sy }
+}
+
+/** Comes in once, a beat after the ones before it: from blurred, low and small, to sharp and in place. */
+@Composable
+private fun Modifier.enterBlur(index: Int): Modifier {
+    val a = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) { delay(38L * index.coerceIn(0, 14)); a.animateTo(1f, spring(.72f, 200f)) }
+    val v = a.value
+    return this.graphicsLayer {
+        alpha = v.coerceIn(0f, 1f); translationY = (1f - v) * 22.dp.toPx(); val sc = .92f + .08f * v; scaleX = sc; scaleY = sc
+    }.focusIn(v, 12.dp)
+}
+
+/** A value that changes by blurring out the old one while the new one comes into focus. */
+@Composable
+private fun <T> BlurSwap(value: T, modifier: Modifier = Modifier, content: @Composable (T) -> Unit) {
+    var shown by remember { mutableStateOf(value) }
+    var old by remember { mutableStateOf<Pair<T, Int>?>(null) }
+    val k = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(value) {
+        if (value != shown) {
+            old = shown to 0; shown = value
+            k.snapTo(0f); k.animateTo(1f, tween(460, easing = FastOutSlowInEasing)); old = null
+        }
+    }
+    val v = k.value
+    Box(modifier) {
+        old?.let { (o, _) ->
+            Box(Modifier.graphicsLayer { alpha = 1f - v; translationY = -v * 6.dp.toPx() }.focusIn(1f - v, 10.dp)) { content(o) }
+        }
+        Box(Modifier.graphicsLayer { alpha = v; translationY = (1f - v) * 6.dp.toPx() }.focusIn(v, 10.dp)) { content(shown) }
+    }
+}
+
+/** A switch whose knob stretches like a drop while it slides, and settles with a little bounce. */
+@Composable
+private fun LiquidSwitch(on: Boolean, set: (Boolean) -> Unit) {
+    val x by animateFloatAsState(if (on) 1f else 0f, spring(.55f, 380f), label = "lx")
+    val col by animateColorAsState(if (on) Green else Color.White.copy(alpha = .18f), tween(240), label = "lc")
+    var down by remember { mutableStateOf(false) }
+    val cur by rememberUpdatedState(on); val setNow by rememberUpdatedState(set)
+    Box(
+        Modifier.size(54.dp, 32.dp).clip(RoundedCornerShape(16.dp)).background(col)
+            .semantics { role = Role.Switch; stateDescription = if (on) "activé" else "désactivé" }
+            .pointerInput(Unit) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { setNow(!cur) }) },
+    ) {
+        val stretch = kotlin.math.sin(Math.PI * x.coerceIn(0f, 1f)).toFloat() * 10f + if (down) 6f else 0f
+        val w = 26f + stretch
+        val left = 3f + (54f - 6f - w) * x.coerceIn(0f, 1f)
+        Box(Modifier.offset(left.dp, 3.dp).size(w.dp, 26.dp).graphicsLayer { shadowElevation = 6f; shape = RoundedCornerShape(13.dp); clip = true }.background(Color.White))
+    }
+}
+
+/**
+ * Scroll edges like frosted glass: what goes under the top and bottom edges gets more and more blurred
+ * and fades away, instead of being cut by a hard line. Drawn once, nothing is laid out twice.
+ */
+@Composable
+private fun Modifier.edgeBlur(top: Dp = 24.dp, bottom: Dp = 24.dp, radius: Dp = 12.dp): Modifier {
+    val content = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val blurred = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val masked = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val sharp = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    return this.drawWithContent {
+        val h = size.height
+        if (h <= 0f) { drawContent(); return@drawWithContent }
+        val t = (top.toPx() / h).coerceIn(0f, .45f); val b = (bottom.toPx() / h).coerceIn(0f, .45f)
+        content.record { this@drawWithContent.drawContent() }
+        // the sharp content, fading out toward each edge
+        sharp.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+        sharp.record {
+            drawLayer(content)
+            drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
+                0f to Color.Transparent, t to Color.Black, 1f - b to Color.Black, 1f to Color.Transparent,
+            ), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+        }
+        // a blurred copy, only near the edges
+        val r = radius.toPx()
+        blurred.renderEffect = androidx.compose.ui.graphics.BlurEffect(r, r, androidx.compose.ui.graphics.TileMode.Decal)
+        blurred.record { drawLayer(content) }
+        masked.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+        masked.record {
+            drawLayer(blurred)
+            drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
+                0f to Color.Transparent, t * .35f to Color.Black.copy(alpha = .9f), t to Color.Transparent,
+                1f - b to Color.Transparent, 1f - b * .35f to Color.Black.copy(alpha = .9f), 1f to Color.Transparent,
+            ), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+        }
+        drawLayer(sharp)
+        drawLayer(masked)
+    }
+}
+
+/**
+ * The background of every page but the player: deep graphite, two soft lights, a fine grid that fades
+ * downward and a light vignette. It doesn't move, so it never fights with what's on top.
+ */
+@Composable
+private fun StillBackdrop(modifier: Modifier) {
+    Spacer(
+        modifier.fillMaxSize().drawWithCache {
+            val w = size.width; val h = size.height
+            val base = androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF0B0E15), Color(0xFF0E1119), Color(0xFF08090D)))
+            val glowA = androidx.compose.ui.graphics.Brush.radialGradient(
+                listOf(Color(0xFF3B5BDB).copy(alpha = .30f), Color.Transparent), Offset(w * .08f, h * .02f), maxOf(w, h) * .62f)
+            val glowB = androidx.compose.ui.graphics.Brush.radialGradient(
+                listOf(Color(0xFF8E5CF7).copy(alpha = .20f), Color.Transparent), Offset(w * .98f, h * .96f), maxOf(w, h) * .58f)
+            val glowC = androidx.compose.ui.graphics.Brush.radialGradient(
+                listOf(Color(0xFF2EC4B6).copy(alpha = .07f), Color.Transparent), Offset(w * .7f, h * .3f), maxOf(w, h) * .35f)
+            val step = 26.dp.toPx(); val dot = 1.1.dp.toPx()
+            val fade = androidx.compose.ui.graphics.Brush.verticalGradient(0f to Color.Black, .55f to Color.Black.copy(alpha = .35f), 1f to Color.Transparent)
+            val vignette = androidx.compose.ui.graphics.Brush.radialGradient(
+                .55f to Color.Transparent, 1f to Color.Black.copy(alpha = .55f), center = Offset(w / 2, h / 2), radius = maxOf(w, h) * .8f)
+            onDrawBehind {
+                drawRect(base); drawRect(glowA); drawRect(glowB); drawRect(glowC)
+                drawContext.canvas.saveLayer(androidx.compose.ui.geometry.Rect(0f, 0f, w, h), androidx.compose.ui.graphics.Paint())
+                var y = step / 2
+                while (y < h) {
+                    var x = step / 2
+                    while (x < w) { drawCircle(Color.White.copy(alpha = .06f), dot, Offset(x, y)); x += step }
+                    y += step
+                }
+                drawRect(fade, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+                drawContext.canvas.restore()
+                drawRect(vignette)
+            }
+        },
+    )
 }

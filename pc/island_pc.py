@@ -566,6 +566,27 @@ def capture_child():
         im.save(out, "JPEG", quality=72)
         return base64.b64encode(out.getvalue()).decode()
 
+    def focus(hwnd=None, exes=None):
+        """Brings a window to the front: by its handle, or the first window of one of these apps."""
+        h = None
+        if hwnd:
+            h = H(int(hwnd))
+        elif exes:
+            want = {e.lower() for e in exes}
+            wins = [w for w in windows() if w["exe"].lower() in want]
+            wins.sort(key=lambda w: w["min"])  # a window that's already open on screen first
+            if wins:
+                h = H(wins[0]["id"])
+        if h is None or not u.IsWindow(h):
+            return False
+        u.ShowWindow.argtypes = [H, ctypes.c_int]; u.SetForegroundWindow.argtypes = [H]; u.BringWindowToTop.argtypes = [H]
+        if u.IsIconic(h):
+            u.ShowWindow(h, 9)  # SW_RESTORE
+        # Windows only lets the app the user last touched take the front: a tap on Alt makes this one count
+        u.keybd_event(0x12, 0, 0, 0); u.keybd_event(0x12, 0, 2, 0)
+        u.SetForegroundWindow(h); u.BringWindowToTop(h)
+        return True
+
     src = sys.stdin.buffer if sys.stdin else os.fdopen(0, "rb")
     dst = sys.stdout.buffer if sys.stdout else os.fdopen(1, "wb")
     for raw in src:
@@ -573,6 +594,8 @@ def capture_child():
             q = json.loads(raw)
             if q.get("op") == "list":
                 v = windows()
+            elif q.get("op") == "focus":
+                v = focus(q.get("id"), q.get("exes"))
             elif q.get("op") == "shot":
                 v = shot(int(q["id"]), int(q.get("w", 480)))
             else:
@@ -1487,6 +1510,12 @@ class H(BaseHTTPRequestHandler):
                 open_in_vscode(str(b.get("name", "")))
             elif self.path == "/screen/off":
                 screen_off()
+            elif self.path == "/focus":  # bring an app (a key's) or a window to the front
+                if "id" in b:
+                    ok = CAPTURE.call("focus", exes=app_processes(fresh()["buttons"][int(b["id"])]))
+                else:
+                    ok = CAPTURE.call("focus", id=int(b.get("hwnd", 0)))
+                self._send(200, {"ok": bool(ok)}); return
             elif self.path == "/claude/stop":
                 if claude_running():
                     CLAUDE_RUN["proc"].kill()
