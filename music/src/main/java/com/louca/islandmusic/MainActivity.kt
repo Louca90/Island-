@@ -111,6 +111,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.derivedStateOf
