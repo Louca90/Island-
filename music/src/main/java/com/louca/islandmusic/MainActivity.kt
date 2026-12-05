@@ -16,6 +16,7 @@ import androidx.activity.enableEdgeToEdge
 import kotlin.math.roundToInt
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.zIndex
@@ -116,6 +117,7 @@ import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.draw.drawWithContent
@@ -2102,6 +2104,7 @@ private object PcUi {
     val key = kotlinx.coroutines.flow.MutableStateFlow<KeyOpen?>(null)
     /** Where the Claude card sits, so full screen grows out of it. */
     var claudeFrom = androidx.compose.ui.geometry.Rect.Zero
+    var claudeType = false
 }
 
 @Composable
@@ -2922,7 +2925,14 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
     var expanded by remember { mutableStateOf(setOf<Int>()) }
     LaunchedEffect(Unit) { Pc.refreshSessions() }
     LaunchedEffect(running) { while (running) { delay(1500); Pc.pollClaude() } }
-    LaunchedEffect(items.size, pending, running) { val n = items.size + (if (pending.isNotBlank()) 1 else 0) + (if (running) 1 else 0); if (n > 0) { state.scrollToItem(n - 1); state.animateScrollBy(1e6f) } }  // the very end of the last answer, not its first line
+    // always show the very end of the last answer (not its first line), also once the list has been laid out
+    LaunchedEffect(items.size, items.lastOrNull()?.text?.length, pending, running, full) {
+        val n = items.size + (if (pending.isNotBlank()) 1 else 0) + (if (running) 1 else 0)
+        if (n > 0) {
+            state.scrollToItem(n - 1)
+            repeat(3) { withFrameNanos { }; state.scrollBy(1e6f) }
+        }
+    }
     Column(modifier.fillMaxWidth().then(if (!full) Modifier.onGloballyPositioned { PcUi.claudeFrom = it.boundsInRoot() } else Modifier)
         .clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = .07f)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2991,7 +3001,7 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
         val modeIcon = if (mode == "chat") MIcons.AutoMirrored.Rounded.Chat else MIcons.Rounded.Code
         if (!full) Row(
             Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .08f))
-                .clickable(onClickLabel = "Écrire à Claude") { PcUi.claudeFull.value = true }.padding(start = 14.dp, end = 4.dp),
+                .clickable(onClickLabel = "Écrire à Claude") { PcUi.claudeType = true; PcUi.claudeFull.value = true }.padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             androidx.compose.material3.Icon(modeIcon, null, tint = Color.White.copy(alpha = .5f), modifier = Modifier.size(16.dp))
@@ -3004,7 +3014,8 @@ private fun ClaudeFeed(modifier: Modifier, full: Boolean = false) {
         } else {
             val canSend = draft.isNotBlank() && !running
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            // the keyboard only when you asked to write (« Écrire à Claude »), not when you just enlarge the card
+            LaunchedEffect(Unit) { if (PcUi.claudeType) { PcUi.claudeType = false; runCatching { focus.requestFocus() } } }
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = .09f))
                     .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
