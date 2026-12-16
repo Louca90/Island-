@@ -113,6 +113,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.semantics.stateDescription
@@ -176,6 +177,7 @@ class MainActivity : ComponentActivity() {
         Spotify.init(this)
         Pc.init(this)
         Updater.init(this)
+        MediaWatcher.rebind(this)  // the widget's watcher, in case Android had stopped it
         enableEdgeToEdge()
         setShowWhenLocked(true)
         onIntent(intent)
@@ -3183,8 +3185,39 @@ private fun WidgetScreen(close: () -> Unit) {
             .background(Brush.linearGradient(listOf(Color(0xFF3B2F6E), Color(0xFF151022)))), contentAlignment = Alignment.Center) {
             WidgetPreview(st, pb, cover)
         }
-        Section("Fond") {
-            Swatches(WBgs, st.bg) { set(st.copy(bg = it)) }
+        // ready-made looks; « Fond d'écran » takes its colours from the wallpaper, and follows it when it changes
+        Section("Styles") {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val presets = listOf(
+                    "Fond d'écran" to st.copy(wall = true, duotone = true, pill = true, opacity = 92, radius = 30, blur = false),
+                    "Lavande" to st.copy(wall = false, bg = 0xFF241A3A.toInt(), accent = 0xFF9A7FE0.toInt(), pill = true, duotone = true, opacity = 94, radius = 30),
+                    "Nuit" to st.copy(wall = false, bg = 0xFF0E0F12.toInt(), accent = 0xFF1ED760.toInt(), pill = false, duotone = false, opacity = 100, radius = 28),
+                    "Clair" to st.copy(wall = false, bg = 0xFFF4F2F7.toInt(), accent = 0xFF16151A.toInt(), pill = true, duotone = false, opacity = 100, radius = 28),
+                )
+                presets.forEach { (name, ps) ->
+                    val on = ps == st
+                    Pill(name, if (on) Color.White else Color.White.copy(alpha = .1f), if (on) Color.Black else Color.White) { set(ps) }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Couleurs du fond d'écran", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("Fond foncé et bouton clair pris de ton fond d'écran, mis à jour quand tu le changes", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+            }
+            LiquidSwitch(st.wall) { set(st.copy(wall = it)) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Pochette teintée", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("La pochette dans les deux couleurs du widget, comme un écran d'accueil monochrome", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+            }
+            LiquidSwitch(st.duotone) { set(st.copy(duotone = it)) }
+        }
+        AnimatedVisibility(!st.wall) {
+            Section("Fond") {
+                Swatches(WBgs, st.bg) { set(st.copy(bg = it)) }
+            }
         }
         Section("Opacité du fond · ${st.opacity} %") {
             androidx.compose.material3.Slider(st.opacity.toFloat(), { set(st.copy(opacity = it.toInt())) }, valueRange = 0f..100f)
@@ -3197,9 +3230,9 @@ private fun WidgetScreen(close: () -> Unit) {
                 Text("Pastille derrière lecture", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text("Sinon juste l'icône, comme dans l'app", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
             }
-            androidx.compose.material3.Switch(st.pill, { set(st.copy(pill = it)) })
+            LiquidSwitch(st.pill) { set(st.copy(pill = it)) }
         }
-        AnimatedVisibility(st.pill) {
+        AnimatedVisibility(st.pill && !st.wall) {
             Section("Couleur de la pastille") { Swatches(WAccents, st.accent) { set(st.copy(accent = it)) } }
         }
         val exactOk = remember(st) { ctx.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms() }
@@ -3211,12 +3244,12 @@ private fun WidgetScreen(close: () -> Unit) {
                 Text("Flou du fond d'écran", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text("Comme One UI : la couleur et l'opacité du fond deviennent la teinte du verre", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
             }
-            androidx.compose.material3.Switch(st.blur, {
+            LiquidSwitch(st.blur) {
                 set(st.copy(blur = it))
                 if (it && !BlurBackground.hasAccess()) runCatching {
                     ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
                 }
-            })
+            }
         }
         AnimatedVisibility(st.blur) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3259,7 +3292,10 @@ private fun Swatches(colors: List<Int>, selected: Int, pick: (Int) -> Unit) {
 }
 
 @Composable
-private fun WidgetPreview(st: WidgetStyle, pb: Playback?, cover: android.graphics.Bitmap?) {
+private fun WidgetPreview(st0: WidgetStyle, pb: Playback?, cover0: android.graphics.Bitmap?) {
+    val ctx = LocalContext.current
+    val st = remember(st0) { MusicWidget.previewStyle(ctx, st0) }
+    val cover = remember(st, cover0) { MusicWidget.previewCover(cover0, st) }
     val fg = Color(st.fg)
     var nextT by remember { mutableIntStateOf(0) }
     var prevT by remember { mutableIntStateOf(0) }
@@ -3268,8 +3304,8 @@ private fun WidgetPreview(st: WidgetStyle, pb: Playback?, cover: android.graphic
         Modifier.size(180.dp).clip(RoundedCornerShape(st.radius.dp)).background(Color(st.bgWithAlpha)).padding(13.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Box(Modifier.size(50.dp).clip(RoundedCornerShape((st.radius * .45f).coerceAtLeast(8f).dp)).background(fg.copy(alpha = .13f))) {
-            if (cover != null) Image(cover.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        Box(Modifier.size(58.dp).clip(RoundedCornerShape((st.radius * .55f).coerceAtLeast(10f).dp))) {
+            Image(cover.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
         Column {
             Text(t?.name ?: "Midnight City", color = fg, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -3278,7 +3314,7 @@ private fun WidgetPreview(st: WidgetStyle, pb: Playback?, cover: android.graphic
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Tap(40.dp, "Précédent", { prevT++; Spotify.prev() }) { SkipIcon(false, prevT, fg, 24.dp) }
             Tap(46.dp, "Lecture", { Spotify.playPause() }) {
-                if (st.pill) Box(Modifier.size(46.dp).clip(RoundedCornerShape(23.dp)).background(Color(st.accent)), contentAlignment = Alignment.Center) {
+                if (st.pill) Box(Modifier.size(46.dp).clip(RoundedCornerShape((st.radius * .55f).coerceIn(12f, 22f).dp)).background(Color(st.accent)), contentAlignment = Alignment.Center) {
                     PlayPauseIcon(pb?.playing == true, Color(st.onAccent), 22.dp)
                 } else PlayPauseIcon(pb?.playing == true, fg, 30.dp)
             }

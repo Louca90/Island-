@@ -62,9 +62,46 @@ class MediaWatcher : NotificationListenerService() {
         main.postDelayed(run, wait)
     }
 
+    /**
+     * Music started on another device (the PC, a speaker…) has no session on the phone: then the widget
+     * asks Spotify itself, often while the screen is on, and right away when it turns on. Nothing runs
+     * while the screen is off.
+     */
+    private val poll = object : Runnable {
+        override fun run() {
+            main.removeCallbacks(this)
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            val hasWidgets = android.appwidget.AppWidgetManager.getInstance(applicationContext)
+                .getAppWidgetIds(ComponentName(applicationContext, MusicWidget::class.java)).isNotEmpty()
+            if (!pm.isInteractive || !hasWidgets) return
+            val localPlaying = spotify?.playbackState?.state == PlaybackState.STATE_PLAYING
+            if (!localPlaying) {  // the phone's own session already tells us everything when it plays
+                Spotify.init(applicationContext)
+                Spotify.scope.launch { runCatching { Spotify.refresh() }; MusicWidget.updateAll(applicationContext) }
+            }
+            main.postDelayed(this, if (Spotify.playback.value?.playing == true) 8_000 else 15_000)
+        }
+    }
+
+    private val screen = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: android.content.Intent) {
+            if (i.action == android.content.Intent.ACTION_SCREEN_OFF) { main.removeCallbacks(poll); return }
+            // screen on / unlocked: re-attach to Spotify (it may have started meanwhile) and refresh at once
+            runCatching { attach(msm?.getActiveSessions(ComponentName(this@MediaWatcher, MediaWatcher::class.java)).orEmpty()) }
+            main.post(poll)
+        }
+    }
+
     override fun onListenerConnected() {
         val m = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
         msm = m
+        runCatching {
+            registerReceiver(screen, android.content.IntentFilter().apply {
+                addAction(android.content.Intent.ACTION_SCREEN_ON); addAction(android.content.Intent.ACTION_SCREEN_OFF)
+                addAction(android.content.Intent.ACTION_USER_PRESENT)
+            }, if (android.os.Build.VERSION.SDK_INT >= 33) Context.RECEIVER_NOT_EXPORTED else 0)
+        }
+        main.post(poll)
         val me = ComponentName(this, MediaWatcher::class.java)
         runCatching {
             m.addOnActiveSessionsChangedListener(sessions, me, main)
@@ -73,16 +110,26 @@ class MediaWatcher : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        runCatching { unregisterReceiver(screen) }
+        main.removeCallbacks(poll)
         runCatching { msm?.removeOnActiveSessionsChangedListener(sessions) }
         watched.values.forEach { it.unregisterCallback(cb) }
         watched.clear()
         spotify = null
+        // Android (or the battery saver) cut us off: ask to be connected again, or the widget would freeze
+        runCatching { NotificationListenerService.requestRebind(ComponentName(this, MediaWatcher::class.java)) }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (sbn?.packageName == SPOTIFY && watched.isEmpty()) {
-            runCatching { attach(msm?.getActiveSessions(ComponentName(this, MediaWatcher::class.java)).orEmpty()) }
-        }
+        // Spotify posts (or updates) its notification on every play, pause and new song: a sure signal
+        if (sbn?.packageName != SPOTIFY) return
+        if (watched.isEmpty()) runCatching { attach(msm?.getActiveSessions(ComponentName(this, MediaWatcher::class.java)).orEmpty()) }
+        MusicWidget.updateAll(applicationContext)
+        poke()
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        if (sbn?.packageName == SPOTIFY) { MusicWidget.updateAll(applicationContext); poke() }
     }
 
     /** MediaSession.Token as a map key. */
@@ -92,6 +139,10 @@ class MediaWatcher : NotificationListenerService() {
         const val SPOTIFY = "com.spotify.music"
         /** Spotify's own media session on this phone (what the lock screen shows), when there is one. */
         @Volatile var spotify: MediaController? = null
+        /** Called when the app opens: reconnects the watcher if Android had dropped it. */
+        fun rebind(ctx: Context) {
+            if (granted(ctx)) runCatching { NotificationListenerService.requestRebind(ComponentName(ctx, MediaWatcher::class.java)) }
+        }
         fun granted(ctx: Context) = androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
         fun openSettings(ctx: Context) = ctx.startActivity(
             android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)

@@ -23,6 +23,8 @@ data class WidgetStyle(
     val pill: Boolean = false, // play button on a coloured disc (else just the icon, like the app)
     val blur: Boolean = false, // blurred wallpaper behind, tinted with bg at opacity (One UI look)
     val blurRadius: Int = 60,  // 10..100
+    val wall: Boolean = false,  // colours taken from the wallpaper (dark tint behind, light tint on the play button)
+    val duotone: Boolean = false, // the cover redrawn in the widget's two colours, like a monochrome home screen
 ) {
     /** Text and icons: white on dark backgrounds, near-black on light ones. */
     val fg: Int get() = if (lum(bg) > .6f) 0xFF16151A.toInt() else 0xFFFFFFFF.toInt()
@@ -37,6 +39,28 @@ data class WidgetStyle(
     }
 }
 
+/**
+ * Colours from the wallpaper: the main colour, made very dark for the background (like One UI's folders)
+ * and soft and light for the play button (like tinted icons), so the widget looks part of the home screen.
+ */
+object WallColors {
+    private var key = -1
+    private var cached: Pair<Int, Int>? = null
+
+    fun get(ctx: Context): Pair<Int, Int>? {
+        val wm = android.app.WallpaperManager.getInstance(ctx)
+        val id = runCatching { wm.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrDefault(0)
+        if (id == key && cached != null) return cached
+        val c = runCatching { wm.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrNull() ?: return null
+        val main = c.primaryColor.toArgb()
+        val hsv = FloatArray(3); android.graphics.Color.colorToHSV(main, hsv)
+        val bg = android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], (hsv[1] * .9f + .15f).coerceAtMost(.75f), .17f))
+        val accent = android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], (hsv[1] * .6f + .25f).coerceIn(.3f, .55f), .86f))
+        cached = bg to accent; key = id
+        return cached
+    }
+}
+
 object WidgetPrefs {
     val style = MutableStateFlow(WidgetStyle())
 
@@ -46,13 +70,15 @@ object WidgetPrefs {
             p.getInt("bg", 0xFF0E0F12.toInt()), p.getInt("accent", 0xFF1ED760.toInt()),
             p.getInt("opacity", 100), p.getInt("radius", 28), p.getBoolean("pill", false),
             p.getBoolean("blur", false), p.getInt("blurRadius", 60),
+            p.getBoolean("wall", false), p.getBoolean("duotone", false),
         )
     }
 
     fun save(ctx: Context, s: WidgetStyle) {
         style.value = s
         ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).edit()
-            .putInt("bg", s.bg).putInt("accent", s.accent).putInt("opacity", s.opacity).putInt("radius", s.radius).putBoolean("pill", s.pill).putBoolean("blur", s.blur).putInt("blurRadius", s.blurRadius).apply()
+            .putInt("bg", s.bg).putInt("accent", s.accent).putInt("opacity", s.opacity).putInt("radius", s.radius).putBoolean("pill", s.pill).putBoolean("blur", s.blur).putInt("blurRadius", s.blurRadius)
+            .putBoolean("wall", s.wall).putBoolean("duotone", s.duotone).apply()
         MusicWidget.updateAll(ctx)
     }
 }
@@ -220,7 +246,7 @@ class MusicWidget : AppWidgetProvider() {
 
         private var lastCoverUrl: String? = null
         private var lastCover: Bitmap? = null
-        private val blank: Bitmap by lazy { Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888) }
+        private var tinted: Pair<String, Bitmap>? = null
 
         fun updateAll(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)
@@ -229,57 +255,143 @@ class MusicWidget : AppWidgetProvider() {
             schedule(ctx, n?.playing == true, ids.isNotEmpty())
             if (ids.isEmpty()) return
             if (WidgetPrefs.style.value == WidgetStyle()) WidgetPrefs.load(ctx)
-            if (n?.local == true) {
-                if (n.coverKey != lastCoverUrl && n.cover != null) { lastCoverUrl = n.coverKey; lastCover = Bitmap.createScaledBitmap(n.cover, 200, 200, true) }
-                push(ctx, mgr, ids); return
-            }
-            val url = n?.coverKey
-            if (url != lastCoverUrl) {
-                lastCoverUrl = url
-                lastCover = Covers.cached(url)
-                if (lastCover == null && url != null) Spotify.scope.launch {
-                    lastCover = Covers.load(url)?.let { Bitmap.createScaledBitmap(it, 200, 200, true) }
-                    push(ctx, mgr, ids)
+            // the phone's session has the cover right away; when it doesn't (yet), the Web API's for the same song
+            val key = n?.coverKey
+            if (n?.local == true && n.cover != null) {
+                if (key != lastCoverUrl) { lastCoverUrl = key; lastCover = Bitmap.createScaledBitmap(n.cover, 240, 240, true) }
+            } else {
+                val url = if (n?.local == true) Spotify.playback.value?.track?.takeIf { it.name == n.title }?.thumb else key
+                val want = if (n?.local == true) key else url
+                if (want != lastCoverUrl) {
+                    lastCoverUrl = want
+                    lastCover = Covers.cached(url)?.let { Bitmap.createScaledBitmap(it, 240, 240, true) }
+                    if (lastCover == null && url != null) Spotify.scope.launch {
+                        val got = Covers.load(url)?.let { Bitmap.createScaledBitmap(it, 240, 240, true) }
+                        if (lastCoverUrl == want && got != null) { lastCover = got; push(ctx, mgr, ids) }
+                    }
                 }
             }
             push(ctx, mgr, ids)
         }
 
-        private fun push(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
+        /** The style with the wallpaper's colours applied, when that's what was chosen. */
+        private fun effective(ctx: Context): WidgetStyle {
             val s = WidgetPrefs.style.value
+            if (!s.wall) return s
+            val (bg, acc) = WallColors.get(ctx) ?: return s
+            return s.copy(bg = bg, accent = acc, pill = true)
+        }
+
+        /** No cover (yet): a soft square in the widget's colours with a note, never an empty circle. */
+        private fun placeholder(s: WidgetStyle): Bitmap {
+            val n = 240
+            val b = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(b)
+            val top = if (s.pill) s.accent else s.fg
+            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            p.shader = android.graphics.LinearGradient(0f, 0f, n.toFloat(), n.toFloat(),
+                (top and 0x00FFFFFF) or (0x55 shl 24), (top and 0x00FFFFFF) or (0x18 shl 24), android.graphics.Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, n.toFloat(), n.toFloat(), p)
+            p.shader = null; p.color = (top and 0x00FFFFFF) or (0xCC shl 24)
+            // a quaver: head + stem + flag
+            c.drawOval(android.graphics.RectF(n * .30f, n * .58f, n * .50f, n * .74f), p)
+            c.drawRect(n * .47f, n * .26f, n * .51f, n * .67f, p)
+            val flag = android.graphics.Path().apply {
+                moveTo(n * .51f, n * .26f); cubicTo(n * .60f, n * .30f, n * .70f, n * .34f, n * .66f, n * .48f)
+                cubicTo(n * .64f, n * .40f, n * .58f, n * .37f, n * .51f, n * .36f); close()
+            }
+            c.drawPath(flag, p)
+            return b
+        }
+
+        /** For the app's preview: the same colours and cover treatment as on the home screen. */
+        fun previewStyle(ctx: Context, s: WidgetStyle): WidgetStyle =
+            if (!s.wall) s else WallColors.get(ctx)?.let { (bg, acc) -> s.copy(bg = bg, accent = acc, pill = true) } ?: s
+        fun previewCover(src: Bitmap?, s: WidgetStyle): Bitmap =
+            if (src == null) placeholder(s) else if (s.duotone) duotone(Bitmap.createScaledBitmap(src, 240, 240, true), s, "preview") else src
+
+        /** The cover in two colours: its shadows become the background, its lights the accent. */
+        private fun duotone(src: Bitmap, s: WidgetStyle, key: String): Bitmap {
+            val k = "$key|${s.bg}|${s.accent}"
+            tinted?.let { if (it.first == k) return it.second }
+            val w = src.width; val h = src.height
+            val px = IntArray(w * h); src.getPixels(px, 0, w, 0, 0, w, h)
+            val dark = s.bg; val light = if (s.pill) s.accent else s.fg
+            fun ch(c: Int, sh: Int) = c shr sh and 255
+            for (i in px.indices) {
+                val c = px[i]
+                val l = (.299f * ch(c, 16) + .587f * ch(c, 8) + .114f * ch(c, 0)) / 255f
+                val t = (l * 1.15f - .05f).coerceIn(0f, 1f)
+                fun mix(sh: Int) = (ch(dark, sh) + (ch(light, sh) - ch(dark, sh)) * t).toInt()
+                px[i] = (0xFF shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
+            }
+            val out = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+            tinted = k to out
+            return out
+        }
+
+        private fun push(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
+            val s = effective(ctx)
             val n = np()
-            val v = RemoteViews(ctx.packageName, R.layout.widget)
+            val blurBmp = if (s.blur) BlurBackground.get(ctx, s) else null
+            val cover = when {
+                n == null || lastCover == null -> placeholder(s)
+                s.duotone -> duotone(lastCover!!, s, lastCoverUrl ?: "")
+                else -> lastCover!!
+            }
+            // one look for a square widget, another (cover on the left, times shown) once it's wide
+            val square = fill(ctx, RemoteViews(ctx.packageName, R.layout.widget), s, n, blurBmp, cover)
+            val wide = fill(ctx, RemoteViews(ctx.packageName, R.layout.widget_wide), s, n, blurBmp, cover)
+            val v = RemoteViews(mapOf(android.util.SizeF(100f, 100f) to square, android.util.SizeF(230f, 100f) to wide))
+            mgr.updateAppWidget(ids, v)
+        }
+
+        private fun fill(ctx: Context, v: RemoteViews, s: WidgetStyle, n: NowPlaying?, blurBmp: Bitmap?, cover: Bitmap): RemoteViews {
             val fg = s.fg
             val dim = (fg and 0x00FFFFFF) or (0x9E shl 24)
-
-            val blurBmp = if (s.blur) BlurBackground.get(ctx, s) else null
             v.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(if (blurBmp != null) 0 else s.bgWithAlpha))
             if (blurBmp != null) { v.setViewVisibility(R.id.w_blur, android.view.View.VISIBLE); v.setImageViewBitmap(R.id.w_blur, blurBmp) }
             else v.setViewVisibility(R.id.w_blur, android.view.View.GONE)
             v.setViewOutlinePreferredRadius(R.id.w_root, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
-            v.setViewOutlinePreferredRadius(R.id.w_cover, (s.radius * .45f).coerceAtLeast(8f), TypedValue.COMPLEX_UNIT_DIP)
-            v.setColorStateList(R.id.w_cover, "setBackgroundTintList", ColorStateList.valueOf((fg and 0x00FFFFFF) or (0x22 shl 24)))
+            v.setViewOutlinePreferredRadius(R.id.w_cover, (s.radius * .55f).coerceAtLeast(10f), TypedValue.COMPLEX_UNIT_DIP)
+            // the play button: a rounded square like the home screen's icons (or just the icon)
             v.setColorStateList(R.id.w_playbg, "setBackgroundTintList", ColorStateList.valueOf(if (s.pill) s.accent else 0))
+            v.setViewOutlinePreferredRadius(R.id.w_playbg, (s.radius * .55f).coerceIn(12f, 22f), TypedValue.COMPLEX_UNIT_DIP)
             val playCol = if (s.pill) s.onAccent else fg
-            // the app's own icons (rounded triangles and bars), drawn with the same geometry
             v.setColorStateList(R.id.w_prev, "setButtonTintList", ColorStateList.valueOf(fg))
             v.setColorStateList(R.id.w_next, "setButtonTintList", ColorStateList.valueOf(fg))
             v.setColorStateList(R.id.w_play, "setButtonTintList", ColorStateList.valueOf(playCol))
-            v.setColorStateList(R.id.w_progress, "setProgressTintList", ColorStateList.valueOf(fg))
-            v.setColorStateList(R.id.w_progress, "setProgressBackgroundTintList", ColorStateList.valueOf((fg and 0x00FFFFFF) or (0x33 shl 24)))
+            val bar = if (s.pill) s.accent else fg
+            v.setColorStateList(R.id.w_progress, "setProgressTintList", ColorStateList.valueOf(bar))
+            v.setColorStateList(R.id.w_progress, "setProgressBackgroundTintList", ColorStateList.valueOf((fg and 0x00FFFFFF) or (0x2E shl 24)))
             v.setTextColor(R.id.w_title, fg)
             v.setTextColor(R.id.w_artist, dim)
-            v.setTextColor(R.id.w_device, dim)
+            v.setTextColor(R.id.w_device, (fg and 0x00FFFFFF) or (0xD0 shl 24))
+            v.setColorStateList(R.id.w_device, "setBackgroundTintList", ColorStateList.valueOf((fg and 0x00FFFFFF) or (0x1F shl 24)))
+            v.setTextColor(R.id.w_tl, dim); v.setTextColor(R.id.w_tr, dim)
 
             v.setTextViewText(R.id.w_title, n?.title ?: "Island Music")
             v.setTextViewText(R.id.w_artist, n?.artist ?: if (Spotify.signedIn.value || MediaWatcher.spotify != null) "Rien ne joue" else "Touche pour te connecter")
-            v.setTextViewText(R.id.w_device, n?.device ?: "")
+            val dev = n?.device.orEmpty()
+            v.setTextViewText(R.id.w_device, dev)
+            v.setViewVisibility(R.id.w_device, if (dev.isBlank()) android.view.View.GONE else android.view.View.VISIBLE)
             v.setProgressBar(R.id.w_progress, 1000, if (n != null && n.dur > 0) (n.position() * 1000 / n.dur).toInt().coerceIn(0, 1000) else 0, false)
+            // the times run by themselves on the home screen (Chronometer), so they're exact to the second
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (n != null && n.dur > 0) {
+                val pos = n.position()
+                v.setChronometer(R.id.w_tl, now - pos, null, n.playing)
+                v.setChronometerCountDown(R.id.w_tr, true)
+                v.setChronometer(R.id.w_tr, now + (n.dur - pos), "-%s", n.playing)
+                v.setViewVisibility(R.id.w_tl, android.view.View.VISIBLE); v.setViewVisibility(R.id.w_tr, android.view.View.VISIBLE)
+            } else {
+                v.setViewVisibility(R.id.w_tl, android.view.View.INVISIBLE); v.setViewVisibility(R.id.w_tr, android.view.View.INVISIBLE)
+            }
             val playing = n?.playing == true
             // checked = playing: changing it morphs play ⇄ pause like in the app
             v.setCompoundButtonChecked(R.id.w_play, playing)
             v.setContentDescription(R.id.w_play, if (playing) "Pause" else "Lecture")
-            v.setImageViewBitmap(R.id.w_cover, if (lastCover != null && n != null) lastCover else blank)
+            v.setImageViewBitmap(R.id.w_cover, cover)
 
             fun bc(action: String, code: Int) = PendingIntent.getBroadcast(
                 ctx, code, Intent(ctx, MusicWidget::class.java).setAction(action),
@@ -297,7 +409,7 @@ class MusicWidget : AppWidgetProvider() {
             val open = PendingIntent.getActivity(ctx, 4, Intent(ctx, MainActivity::class.java).putExtra("fromWidget", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             v.setOnClickPendingIntent(R.id.w_root, open)
-            mgr.updateAppWidget(ids, v)
+            return v
         }
     }
 }
