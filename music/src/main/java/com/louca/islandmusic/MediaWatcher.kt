@@ -58,7 +58,7 @@ class MediaWatcher : NotificationListenerService() {
 
     private fun poke() {
         main.removeCallbacks(run)
-        val wait = (1200 - (System.currentTimeMillis() - lastRun)).coerceIn(350, 1200)
+        val wait = (900 - (System.currentTimeMillis() - lastRun)).coerceIn(120, 900)
         main.postDelayed(run, wait)
     }
 

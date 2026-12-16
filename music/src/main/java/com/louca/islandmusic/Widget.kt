@@ -88,6 +88,7 @@ data class NowPlaying(
     val title: String, val artist: String, val device: String, val playing: Boolean,
     val pos: Long, val at: Long, val speed: Float, val dur: Long,
     val cover: Bitmap?, val coverKey: String?, val local: Boolean,
+    val coverUri: String? = null,  // where the session says the cover is, when it has no picture yet
 ) {
     fun position(): Long = if (!playing) pos else (pos + ((android.os.SystemClock.elapsedRealtime() - at) * speed).toLong()).coerceAtMost(if (dur > 0) dur else Long.MAX_VALUE)
 }
@@ -97,8 +98,12 @@ object NowSource {
         val m = c.metadata ?: return null
         val st = c.playbackState
         val title = m.getString(android.media.MediaMetadata.METADATA_KEY_TITLE) ?: return null
-        val playing = st?.state == android.media.session.PlaybackState.STATE_PLAYING || st?.state == android.media.session.PlaybackState.STATE_BUFFERING
+        // changing song (skipping, connecting, buffering) still counts as playing: no pause icon in between
+        val playing = st?.state in setOf(android.media.session.PlaybackState.STATE_PLAYING, android.media.session.PlaybackState.STATE_BUFFERING,
+            android.media.session.PlaybackState.STATE_SKIPPING_TO_NEXT, android.media.session.PlaybackState.STATE_SKIPPING_TO_PREVIOUS,
+            android.media.session.PlaybackState.STATE_CONNECTING)
         val art = m.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART) ?: m.getBitmap(android.media.MediaMetadata.METADATA_KEY_ART)
+            ?: m.getBitmap(android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         val remote = c.playbackInfo?.playbackType == android.media.session.MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE
         val web = Spotify.playback.value
         val dev = if (web?.track?.name == title) web.device?.name ?: "" else if (remote) "" else "Ce téléphone"
@@ -107,6 +112,8 @@ object NowSource {
             st?.position ?: 0, st?.lastPositionUpdateTime ?: android.os.SystemClock.elapsedRealtime(), st?.playbackSpeed?.takeIf { it > 0 } ?: 1f,
             m.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION), art,
             "local:" + (m.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID) ?: title), true,
+            listOf(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART_URI, android.media.MediaMetadata.METADATA_KEY_ART_URI,
+                android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI).firstNotNullOfOrNull { m.getString(it)?.takeIf { u -> u.isNotBlank() } },
         )
     }
 
@@ -121,11 +128,13 @@ object NowSource {
     fun current(): NowPlaying? {
         val local = MediaWatcher.spotify?.let { runCatching { localState(it) }.getOrNull() }
         val web = webState()
+        // the phone's session is live (it also follows Spotify Connect); the Web API lags several seconds,
+        // so it only wins when it plays another song than the one the session still shows
         return when {
-            local != null && local.playing -> local
-            web != null && web.playing -> web
-            local != null -> local
-            else -> web
+            local == null -> web
+            local.playing -> local
+            web != null && web.playing && web.title != local.title -> web
+            else -> local
         }
     }
 
@@ -185,7 +194,7 @@ class MusicWidget : AppWidgetProvider() {
                 if (tc != null) {
                     // same path as the lock-screen controls: instant, and the session tells us the result
                     when (action) { PREV -> tc.skipToPrevious(); NEXT -> tc.skipToNext(); else -> if (want) tc.play() else tc.pause() }
-                    holdPlaying = if (action == PLAY) want else null; holdUntil = android.os.SystemClock.elapsedRealtime() + 1500
+                    holdPlaying = if (action == PLAY) want else null; holdUntil = android.os.SystemClock.elapsedRealtime() + 6000
                     updateAll(ctx)
                 } else {
                     if (Spotify.playback.value == null) runCatching { Spotify.refresh() }
@@ -194,7 +203,7 @@ class MusicWidget : AppWidgetProvider() {
                         NEXT -> Spotify.next()
                         else -> Spotify.setPlaying(want)
                     }
-                    holdPlaying = if (action == PLAY) want else null; holdUntil = android.os.SystemClock.elapsedRealtime() + 2500
+                    holdPlaying = if (action == PLAY) want else null; holdUntil = android.os.SystemClock.elapsedRealtime() + 6000
                     updateAll(ctx)
                     delay(900)
                     runCatching { Spotify.refresh() }
@@ -222,10 +231,10 @@ class MusicWidget : AppWidgetProvider() {
 
         private fun np(): NowPlaying? {
             val n = NowSource.current() ?: return null
-            val h = holdPlaying
-            if (h != null && android.os.SystemClock.elapsedRealtime() < holdUntil && n.playing != h) return n.copy(playing = h, pos = n.position(), at = android.os.SystemClock.elapsedRealtime())
-            if (android.os.SystemClock.elapsedRealtime() >= holdUntil) holdPlaying = null
-            return n
+            val h = holdPlaying ?: return n
+            // after a tap, keep what was asked until Spotify confirms it (or 6 s): no flicker back to the old state
+            if (n.playing == h || android.os.SystemClock.elapsedRealtime() >= holdUntil) { holdPlaying = null; return n }
+            return n.copy(playing = h, pos = n.position(), at = android.os.SystemClock.elapsedRealtime())
         }
 
         /**
@@ -260,18 +269,38 @@ class MusicWidget : AppWidgetProvider() {
             if (n?.local == true && n.cover != null) {
                 if (key != lastCoverUrl) { lastCoverUrl = key; lastCover = Bitmap.createScaledBitmap(n.cover, 240, 240, true) }
             } else {
-                val url = if (n?.local == true) Spotify.playback.value?.track?.takeIf { it.name == n.title }?.thumb else key
-                val want = if (n?.local == true) key else url
-                if (want != lastCoverUrl) {
+                // no picture in the session yet: fetch every source at once and take the first that answers
+                val web = if (n?.local == true) Spotify.playback.value?.track?.takeIf { it.name == n.title }?.thumb else key
+                val want = if (n?.local == true) key else web
+                if (want != lastCoverUrl || (lastCover == null && want != null)) {
+                    val first = want != lastCoverUrl
                     lastCoverUrl = want
-                    lastCover = Covers.cached(url)?.let { Bitmap.createScaledBitmap(it, 240, 240, true) }
-                    if (lastCover == null && url != null) Spotify.scope.launch {
-                        val got = Covers.load(url)?.let { Bitmap.createScaledBitmap(it, 240, 240, true) }
-                        if (lastCoverUrl == want && got != null) { lastCover = got; push(ctx, mgr, ids) }
+                    lastCover = Covers.cached(web)?.let { Bitmap.createScaledBitmap(it, 240, 240, true) }
+                    if (lastCover == null && first) {
+                        val sources = listOfNotNull(web, n?.coverUri)
+                        sources.forEach { src ->
+                            Spotify.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val got = runCatching { fetchCover(ctx, src) }.getOrNull()?.let { Bitmap.createScaledBitmap(it, 240, 240, true) }
+                                if (got != null && lastCoverUrl == want && lastCover == null) { lastCover = got; push(ctx, mgr, ids) }
+                            }
+                        }
+                        // the Web API knows the new song's cover a moment later: ask it now rather than at the next poll
+                        if (n?.local == true && web == null) Spotify.scope.launch {
+                            runCatching { Spotify.refresh() }
+                            if (lastCover == null) updateAll(ctx)
+                        }
                     }
                 }
             }
             push(ctx, mgr, ids)
+        }
+
+        /** A cover from a web address (Spotify's image server) or from the phone (content://…). */
+        private suspend fun fetchCover(ctx: Context, src: String): Bitmap? = when {
+            src.startsWith("http") -> Covers.load(src)
+            src.startsWith("content:") || src.startsWith("android.resource:") || src.startsWith("file:") ->
+                ctx.contentResolver.openInputStream(android.net.Uri.parse(src))?.use { android.graphics.BitmapFactory.decodeStream(it) }
+            else -> null
         }
 
         /** The style with the wallpaper's colours applied, when that's what was chosen. */
@@ -358,9 +387,9 @@ class MusicWidget : AppWidgetProvider() {
             v.setColorStateList(R.id.w_playbg, "setBackgroundTintList", ColorStateList.valueOf(if (s.pill) s.accent else 0))
             v.setViewOutlinePreferredRadius(R.id.w_playbg, (s.radius * .55f).coerceIn(12f, 22f), TypedValue.COMPLEX_UNIT_DIP)
             val playCol = if (s.pill) s.onAccent else fg
-            v.setColorStateList(R.id.w_prev, "setButtonTintList", ColorStateList.valueOf(fg))
-            v.setColorStateList(R.id.w_next, "setButtonTintList", ColorStateList.valueOf(fg))
-            v.setColorStateList(R.id.w_play, "setButtonTintList", ColorStateList.valueOf(playCol))
+            v.setColorStateList(R.id.w_prev, "setBackgroundTintList", ColorStateList.valueOf(fg))
+            v.setColorStateList(R.id.w_next, "setBackgroundTintList", ColorStateList.valueOf(fg))
+            v.setColorStateList(R.id.w_play, "setBackgroundTintList", ColorStateList.valueOf(playCol))
             val bar = if (s.pill) s.accent else fg
             v.setColorStateList(R.id.w_progress, "setProgressTintList", ColorStateList.valueOf(bar))
             v.setColorStateList(R.id.w_progress, "setProgressBackgroundTintList", ColorStateList.valueOf((fg and 0x00FFFFFF) or (0x2E shl 24)))
@@ -406,8 +435,9 @@ class MusicWidget : AppWidgetProvider() {
                     Intent(ctx, MusicWidget::class.java).setAction(SEEK).putExtra("frac", (i + .5f) / 10f),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             }
+            // mutable on purpose: that's how the home screen can add where the widget sits (for the blur)
             val open = PendingIntent.getActivity(ctx, 4, Intent(ctx, MainActivity::class.java).putExtra("fromWidget", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
             v.setOnClickPendingIntent(R.id.w_root, open)
             return v
         }
@@ -444,7 +474,7 @@ object BlurBackground {
         val wid = runCatching { wm.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrDefault(0)
         val k = "$b|$wid|${s.blurRadius}|${s.bg}|${s.opacity}"
         if (k == key && cached != null) return cached
-        val wall = runCatching { (wm.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap }.getOrNull() ?: return null
+        val wall = wallpaper(ctx) ?: return null
         val screen = ctx.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
         // the wallpaper is shown scaled to cover the screen, centred
         val sc = maxOf(screen.width().toFloat() / wall.width, screen.height().toFloat() / wall.height)
@@ -461,10 +491,48 @@ object BlurBackground {
         android.graphics.Canvas(small).drawBitmap(wall, src, android.graphics.Rect(0, 0, w, h), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
         repeat(3) { boxBlur(small, (s.blurRadius / 25).coerceIn(1, 4)) }
         // tint, like One UI's coloured frosted glass
-        android.graphics.Canvas(small).drawColor(s.bgWithAlpha)
+        // (at most ~55 % even at full opacity: an opaque tint would hide the blur completely)
+        android.graphics.Canvas(small).drawColor((s.bg and 0x00FFFFFF) or ((s.opacity * 255 / 100 * 55 / 100) shl 24))
         val out = Bitmap.createScaledBitmap(small, (w * 4).coerceAtMost(600), (h * 4).coerceAtMost(600), true)
         cached = out; key = k
         return out
+    }
+
+    private var wallKey = -1
+    private var wallBmp: Bitmap? = null
+
+    /** The home screen wallpaper: from the file first (works on One UI), else the drawable. Kept small. */
+    private fun wallpaper(ctx: Context): Bitmap? {
+        val wm = android.app.WallpaperManager.getInstance(ctx)
+        val id = runCatching { wm.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrDefault(0)
+        if (id == wallKey && wallBmp != null) return wallBmp
+        val fromFile = runCatching {
+            wm.getWallpaperFile(android.app.WallpaperManager.FLAG_SYSTEM)?.use { pfd ->
+                val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, o)
+                var sample = 1; while (maxOf(o.outWidth, o.outHeight) / sample > 1600) sample *= 2
+                android.os.ParcelFileDescriptor.dup(pfd.fileDescriptor).use { p2 ->
+                    android.graphics.BitmapFactory.decodeFileDescriptor(p2.fileDescriptor, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                }
+            }
+        }.getOrNull()
+        val b = fromFile ?: runCatching { (wm.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap }.getOrNull()
+            ?: runCatching {
+                wm.drawable?.let { d ->
+                    val bm = Bitmap.createBitmap(1080, 2340, Bitmap.Config.ARGB_8888)
+                    d.setBounds(0, 0, 1080, 2340); d.draw(android.graphics.Canvas(bm)); bm
+                }
+            }.getOrNull()
+        if (b != null) { wallBmp = b; wallKey = id }
+        return b
+    }
+
+    /** Why the blur isn't showing, in words, or null when it works. */
+    fun problem(ctx: Context): String? = when {
+        !hasAccess() -> "Autorise « Accès à tous les fichiers » : Android ne laisse lire le fond d'écran qu'avec ça."
+        bounds(ctx) == null -> "Touche une fois le widget sur l'écran d'accueil : l'app saura où il est et découpera le bon morceau de ton fond."
+        wallpaper(ctx) == null -> "Ton téléphone ne laisse pas lire le fond d'écran (fond animé ou thème ?). Mets une photo comme fond."
+        else -> null
     }
 
     private fun boxBlur(bmp: Bitmap, r: Int) {

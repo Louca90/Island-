@@ -20,7 +20,7 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:layout_marginBottom="8dp"
+            android:layout_marginBottom="4dp"
             android:orientation="horizontal">
             <ImageView
                 android:id="@+id/w_cover"
@@ -116,21 +116,21 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
             <!-- CheckBoxes: their state change plays the animated icons right on the home screen -->
-            <FrameLayout android:layout_width="42dp" android:layout_height="42dp">
-                <CheckBox android:id="@+id/w_prev" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:layout_gravity="center" android:background="@null" android:button="@drawable/sel_skip_prev" android:contentDescription="Précédent" />
+            <FrameLayout android:layout_width="54dp" android:layout_height="54dp">
+                <CheckBox android:id="@+id/w_prev" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:button="@null" android:background="@drawable/wbtn_prev" android:contentDescription="Précédent" />
             </FrameLayout>
             <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
             <!-- the play button sits on a rounded square, like the home screen's icons -->
-            <FrameLayout android:id="@+id/w_playbg" android:layout_width="48dp" android:layout_height="48dp"
+            <FrameLayout android:id="@+id/w_playbg" android:layout_width="54dp" android:layout_height="54dp"
                 android:background="@drawable/wbg" android:backgroundTint="#00000000" android:clipToOutline="true">
-                <CheckBox android:id="@+id/w_play" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:layout_gravity="center" android:background="@null" android:button="@drawable/sel_playpause" android:contentDescription="Lecture" />
+                <CheckBox android:id="@+id/w_play" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:button="@null" android:background="@drawable/wbtn_play" android:contentDescription="Lecture" />
             </FrameLayout>
             <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
-            <FrameLayout android:layout_width="42dp" android:layout_height="42dp">
-                <CheckBox android:id="@+id/w_next" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:layout_gravity="center" android:background="@null" android:button="@drawable/sel_skip_next" android:contentDescription="Suivant" />
+            <FrameLayout android:layout_width="54dp" android:layout_height="54dp">
+                <CheckBox android:id="@+id/w_next" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:button="@null" android:background="@drawable/wbtn_next" android:contentDescription="Suivant" />
             </FrameLayout>
         </LinearLayout>
     </LinearLayout>

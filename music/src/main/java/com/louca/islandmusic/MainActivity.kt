@@ -3256,11 +3256,15 @@ private fun WidgetScreen(close: () -> Unit) {
                 Section("Intensité du flou · ${st.blurRadius}") {
                     androidx.compose.material3.Slider(st.blurRadius.toFloat(), { set(st.copy(blurRadius = it.toInt())) }, valueRange = 10f..100f)
                 }
-                val access = remember(st) { BlurBackground.hasAccess() }
-                val placed = remember(st) { BlurBackground.bounds(ctx) != null }
-                if (!access) Text("Autorise « Accès à tous les fichiers » : Android ne laisse lire le fond d'écran qu'avec ça.", color = Color(0xFFFFB340), fontSize = 13.sp)
-                else if (!placed) Text("Touche une fois le widget sur l'écran d'accueil : l'app saura où il est et découpera le bon morceau de ton fond.", color = Color(0xFFFFB340), fontSize = 13.sp)
-                else Text("Si tu déplaces le widget ou changes de fond, touche-le une fois pour le recaler.", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+                val problem = remember(st) { BlurBackground.problem(ctx) }
+                if (problem != null) Text(problem, color = Color(0xFFFFB340), fontSize = 13.sp)
+                else {
+                    // the piece of wallpaper the widget will show, so you can see it works
+                    val piece = remember(st) { BlurBackground.get(ctx, MusicWidget.previewStyle(ctx, st)) }
+                    if (piece != null) Image(piece.asImageBitmap(), "Aperçu du flou", contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(st.radius.dp)))
+                    Text("Si tu déplaces le widget ou changes de fond, touche-le une fois pour le recaler.", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
+                }
             }
         }
         Pill("Ajouter à l'écran d'accueil", Green, Color.Black, modifier = Modifier.fillMaxWidth()) {

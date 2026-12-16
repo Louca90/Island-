@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the icon centred in a big tap area: the whole square reacts, the icon keeps its size and animation -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/sel_playpause" android:inset="12dp" />
