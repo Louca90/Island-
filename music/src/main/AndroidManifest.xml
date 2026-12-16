@@ -59,6 +59,17 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <!-- home screen wallpaper that draws the widget's blur live, following page swipes frame by frame -->
+        <service
+            android:name=".IslandWallpaper"
+            android:exported="true"
+            android:label="Island Music — flou en direct"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data android:name="android.service.wallpaper" android:resource="@xml/wallpaper" />
+        </service>
         <receiver android:name=".UpdateReceiver" android:exported="false" />
         <receiver android:name=".MusicWidget" android:exported="true" android:label="Island Music">
             <intent-filter>

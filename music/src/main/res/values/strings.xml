@@ -1,1 +1,2 @@
-<resources><string name="widget_desc">Spotify : pochette, titre, précédent, lecture, suivant</string></resources>
+<resources><string name="widget_desc">Spotify : pochette, titre, précédent, lecture, suivant</string>    <string name="wallpaper_desc">Ta photo, avec le flou du widget Island Music en direct quand tu changes de page.</string>
+</resources>

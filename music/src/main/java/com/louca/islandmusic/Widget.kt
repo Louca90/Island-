@@ -80,6 +80,7 @@ object WidgetPrefs {
             .putInt("bg", s.bg).putInt("accent", s.accent).putInt("opacity", s.opacity).putInt("radius", s.radius).putBoolean("pill", s.pill).putBoolean("blur", s.blur).putInt("blurRadius", s.blurRadius)
             .putBoolean("wall", s.wall).putBoolean("duotone", s.duotone).apply()
         MusicWidget.updateAll(ctx)
+        IslandWallpaper.refresh()
     }
 }
 
@@ -378,7 +379,10 @@ class MusicWidget : AppWidgetProvider() {
         private fun fill(ctx: Context, v: RemoteViews, s: WidgetStyle, n: NowPlaying?, blurBmp: Bitmap?, cover: Bitmap): RemoteViews {
             val fg = s.fg
             val dim = (fg and 0x00FFFFFF) or (0x9E shl 24)
-            v.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(if (blurBmp != null) 0 else s.bgWithAlpha))
+            val live = s.blur && IslandWallpaper.active(ctx)
+            // live blur: the wallpaper draws the blurred photo behind; the widget is only a light tint over it
+            val tint = (s.bg and 0x00FFFFFF) or ((s.opacity * 255 / 100 * 55 / 100) shl 24)
+            v.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(when { live -> tint; blurBmp != null -> 0; else -> s.bgWithAlpha }))
             if (blurBmp != null) { v.setViewVisibility(R.id.w_blur, android.view.View.VISIBLE); v.setImageViewBitmap(R.id.w_blur, blurBmp) }
             else v.setViewVisibility(R.id.w_blur, android.view.View.GONE)
             v.setViewOutlinePreferredRadius(R.id.w_root, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
@@ -459,15 +463,23 @@ object BlurBackground {
     fun hasAccess() = android.os.Environment.isExternalStorageManager()
 
     fun saveBounds(ctx: Context, r: android.graphics.Rect) {
-        ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).edit().putString("bounds", r.flattenToString()).apply()
+        // also where the home screen pages were at that moment, so the live wallpaper can follow swipes
+        ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).edit().putString("bounds", r.flattenToString())
+            .putFloat("placedX", IslandWallpaper.lastX).apply()
         key = ""
         MusicWidget.updateAll(ctx)
+        IslandWallpaper.refresh()
     }
+
+    fun placedX(ctx: Context): Float = ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).getFloat("placedX", 0f)
+
+    fun wallpaperBitmap(ctx: Context): Bitmap? = wallpaper(ctx)
 
     fun bounds(ctx: Context): android.graphics.Rect? =
         ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).getString("bounds", null)?.let { android.graphics.Rect.unflattenFromString(it) }
 
     fun get(ctx: Context, s: WidgetStyle): Bitmap? {
+        if (IslandWallpaper.active(ctx)) return null  // the live wallpaper draws the blur itself, behind a see-through widget
         if (!hasAccess()) return null
         val b = bounds(ctx) ?: return null
         val wm = android.app.WallpaperManager.getInstance(ctx)
@@ -529,13 +541,15 @@ object BlurBackground {
 
     /** Why the blur isn't showing, in words, or null when it works. */
     fun problem(ctx: Context): String? = when {
+        IslandWallpaper.active(ctx) -> if (bounds(ctx) == null || !ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).contains("placedX"))
+            "Touche une fois le widget sur l'écran d'accueil pour placer le flou." else null
         !hasAccess() -> "Autorise « Accès à tous les fichiers » : Android ne laisse lire le fond d'écran qu'avec ça."
         bounds(ctx) == null -> "Touche une fois le widget sur l'écran d'accueil : l'app saura où il est et découpera le bon morceau de ton fond."
         wallpaper(ctx) == null -> "Ton téléphone ne laisse pas lire le fond d'écran (fond animé ou thème ?). Mets une photo comme fond."
         else -> null
     }
 
-    private fun boxBlur(bmp: Bitmap, r: Int) {
+    internal fun boxBlur(bmp: Bitmap, r: Int) {
         val w = bmp.width; val h = bmp.height
         val px = IntArray(w * h); bmp.getPixels(px, 0, w, 0, 0, w, h)
         val tmp = IntArray(w * h)
