@@ -104,7 +104,6 @@ object NowSource {
             android.media.session.PlaybackState.STATE_SKIPPING_TO_NEXT, android.media.session.PlaybackState.STATE_SKIPPING_TO_PREVIOUS,
             android.media.session.PlaybackState.STATE_CONNECTING)
         val art = m.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART) ?: m.getBitmap(android.media.MediaMetadata.METADATA_KEY_ART)
-            ?: m.getBitmap(android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         val remote = c.playbackInfo?.playbackType == android.media.session.MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE
         val web = Spotify.playback.value
         val dev = if (web?.track?.name == title) web.device?.name ?: "" else if (remote) "" else "Ce téléphone"
@@ -114,7 +113,7 @@ object NowSource {
             m.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION), art,
             "local:" + (m.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID) ?: title), true,
             listOf(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART_URI, android.media.MediaMetadata.METADATA_KEY_ART_URI,
-                android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI).firstNotNullOfOrNull { m.getString(it)?.takeIf { u -> u.isNotBlank() } },
+                ).firstNotNullOfOrNull { m.getString(it)?.takeIf { u -> u.isNotBlank() } },
         )
     }
 
@@ -256,6 +255,7 @@ class MusicWidget : AppWidgetProvider() {
 
         private var lastCoverUrl: String? = null
         private var lastCover: Bitmap? = null
+        private var lastSrc: Bitmap? = null
         private var tinted: Pair<String, Bitmap>? = null
 
         fun updateAll(ctx: Context) {
@@ -268,7 +268,12 @@ class MusicWidget : AppWidgetProvider() {
             // the phone's session has the cover right away; when it doesn't (yet), the Web API's for the same song
             val key = n?.coverKey
             if (n?.local == true && n.cover != null) {
-                if (key != lastCoverUrl) { lastCoverUrl = key; lastCover = Bitmap.createScaledBitmap(n.cover, 240, 240, true) }
+                // Spotify first gives a stand-in picture (a disc), then the real cover under the same song:
+                // follow the picture itself, not just the song
+                if (key != lastCoverUrl || n.cover !== lastSrc) {
+                    lastCoverUrl = key; lastSrc = n.cover
+                    lastCover = Bitmap.createScaledBitmap(n.cover, 240, 240, true)
+                }
             } else {
                 // no picture in the session yet: fetch every source at once and take the first that answers
                 val web = if (n?.local == true) Spotify.playback.value?.track?.takeIf { it.name == n.title }?.thumb else key
@@ -366,7 +371,7 @@ class MusicWidget : AppWidgetProvider() {
             val blurBmp = if (s.blur) BlurBackground.get(ctx, s) else null
             val cover = when {
                 n == null || lastCover == null -> placeholder(s)
-                s.duotone -> duotone(lastCover!!, s, lastCoverUrl ?: "")
+                s.duotone -> duotone(lastCover!!, s, (lastCoverUrl ?: "") + "#" + System.identityHashCode(lastCover))
                 else -> lastCover!!
             }
             // one look for a square widget, another (cover on the left, times shown) once it's wide
@@ -468,7 +473,27 @@ object BlurBackground {
             .putFloat("placedX", IslandWallpaper.lastX).apply()
         key = ""
         MusicWidget.updateAll(ctx)
-        IslandWallpaper.refresh()
+        IslandWallpaper.recenter()
+    }
+
+    /**
+     * The widget as it's really drawn. The home screen reports the whole cell it gave the widget, but
+     * One UI draws widgets a bit smaller, from the same top-left corner: the real size is in the
+     * widget's options (in dp; portrait = smallest width, tallest height).
+     */
+    fun visibleRect(ctx: Context, b: android.graphics.Rect): android.graphics.Rect {
+        val mgr = AppWidgetManager.getInstance(ctx)
+        val id = mgr.getAppWidgetIds(ComponentName(ctx, MusicWidget::class.java)).firstOrNull() ?: return b
+        val o = mgr.getAppWidgetOptions(id)
+        val d = ctx.resources.displayMetrics.density
+        val land = ctx.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val wdp = o.getInt(if (land) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
+        val hdp = o.getInt(if (land) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
+        if (wdp <= 0 || hdp <= 0) return b
+        val w = (wdp * d).toInt().coerceAtMost(b.width()); val h = (hdp * d).toInt().coerceAtMost(b.height())
+        // centred in the cell when smaller (that's how launchers place a widget in its cell)
+        val l = b.left + (b.width() - w) / 2; val t = b.top + (b.height() - h) / 2
+        return android.graphics.Rect(l, t, l + w, t + h)
     }
 
     fun placedX(ctx: Context): Float = ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).getFloat("placedX", 0f)
