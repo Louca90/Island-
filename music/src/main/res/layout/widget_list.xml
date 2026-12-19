@@ -27,6 +27,9 @@
         android:backgroundTint="#FF0E0F12"
         android:clipToOutline="true"
         android:visibility="gone">
+        <!-- the player, blurred, behind the animation (a picture made by the app) -->
+        <ImageView android:id="@+id/w_ovblur" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:scaleType="centerCrop" android:alpha="0.55" android:contentDescription="@null" />
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="match_parent"

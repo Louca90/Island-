@@ -170,6 +170,27 @@ class MusicWidget : AppWidgetProvider() {
             }
             return
         }
+        if (action == LIB_OPEN || action == LIB_CLOSE || action == LIB_PLAY) {
+            libOpen = action == LIB_OPEN
+            Spotify.init(ctx)
+            updateAll(ctx)
+            val pending = goAsync()
+            Spotify.scope.launch {
+                if (action == LIB_PLAY) {
+                    val uri = intent.getStringExtra("uri").orEmpty()
+                    (if (uri.isBlank()) Spotify.playLiked() else Spotify.playContext(uri)).join()
+                } else if (action == LIB_OPEN) {
+                    runCatching { Spotify.refreshLibrary() }
+                    updateAll(ctx)
+                    // the covers, then once more with them
+                    (Spotify.playlists.value.take(40).map { it.image } + Spotify.albums.value.take(15).map { it.image })
+                        .filterNotNull().forEach { runCatching { Covers.load(it) } }
+                    if (libOpen) updateAll(ctx)
+                }
+                pending.finish()
+            }
+            return
+        }
         if (action == OPEN) {
             runCatching { ctx.startActivity(Intent(ctx, MainActivity::class.java).putExtra("fromWidget", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             return
@@ -227,6 +248,11 @@ class MusicWidget : AppWidgetProvider() {
         const val SEEK = "com.louca.islandmusic.W_SEEK"
         const val TICK = "com.louca.islandmusic.W_TICK"
         const val OPEN = "com.louca.islandmusic.W_OPEN"
+        const val LIB_OPEN = "com.louca.islandmusic.W_LIB_OPEN"
+        const val LIB_CLOSE = "com.louca.islandmusic.W_LIB_CLOSE"
+        const val LIB_PLAY = "com.louca.islandmusic.W_LIB_PLAY"
+        /** The widget shows the library page instead of the player. */
+        @Volatile var libOpen = false
         private val LINE_IDS = intArrayOf(R.id.w_l0, R.id.w_l1, R.id.w_l2, R.id.w_l3, R.id.w_l4, R.id.w_l5, R.id.w_l6, R.id.w_l7, R.id.w_l8)
         private val SEEK_IDS = intArrayOf(R.id.w_seek0, R.id.w_seek1, R.id.w_seek2, R.id.w_seek3, R.id.w_seek4,
             R.id.w_seek5, R.id.w_seek6, R.id.w_seek7, R.id.w_seek8, R.id.w_seek9)
@@ -318,7 +344,7 @@ class MusicWidget : AppWidgetProvider() {
 
         /** The style with the wallpaper's colours applied, when that's what was chosen. */
         private fun effective(ctx: Context): WidgetStyle {
-            val s = WidgetPrefs.style.value
+            val s = WidgetPrefs.style.value.copy(blur = false)  // the blur option was removed
             if (!s.wall) return s
             val (bg, acc) = WallColors.get(ctx) ?: return s
             return s.copy(bg = bg, accent = acc, pill = true)
@@ -381,6 +407,7 @@ class MusicWidget : AppWidgetProvider() {
                 s.duotone -> duotone(lastCover!!, s, (lastCoverUrl ?: "") + "#" + System.identityHashCode(lastCover))
                 else -> lastCover!!
             }
+            if (libOpen) { ids.forEach { id -> mgr.updateAppWidget(id, libViews(ctx, s)) }; return }
             val ly = if (Spotify.lyricsOn.value && n != null) lyricsFor(ctx, mgr, ids, n) else null
             if (ly?.synced != null) {
                 // two pages: the player, and below it the synced lyrics (scroll down in the widget)
@@ -396,6 +423,62 @@ class MusicWidget : AppWidgetProvider() {
             val v = RemoteViews(mapOf(android.util.SizeF(100f, 100f) to square, android.util.SizeF(230f, 100f) to wide))
             mgr.updateAppWidget(ids, v)
             devAnim?.applied = true
+        }
+
+        // ---- library page
+
+        private val thumbs = HashMap<String, Bitmap>()
+        private var likedThumb: Bitmap? = null
+
+        private fun thumb(url: String?): Bitmap? = url?.let { u -> thumbs[u] ?: Covers.cached(u)?.let { Bitmap.createScaledBitmap(it, 72, 72, true).also { b -> thumbs[u] = b } } }
+
+        /** The « Titres likés » tile: a violet-blue gradient with a heart. */
+        private fun liked(): Bitmap = likedThumb ?: Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888).also { b ->
+            val c = android.graphics.Canvas(b)
+            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            p.shader = android.graphics.LinearGradient(0f, 0f, 72f, 72f, 0xFF4B2BD6.toInt(), 0xFF8FB6E8.toInt(), android.graphics.Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, 72f, 72f, p); p.shader = null; p.color = 0xFFFFFFFF.toInt()
+            val h = android.graphics.Path().apply {
+                moveTo(36f, 52f); cubicTo(14f, 38f, 18f, 18f, 30f, 22f); cubicTo(33f, 23f, 35f, 25f, 36f, 28f)
+                cubicTo(37f, 25f, 39f, 23f, 42f, 22f); cubicTo(54f, 18f, 58f, 38f, 36f, 52f); close()
+            }
+            c.drawPath(h, p); likedThumb = b
+        }
+
+        private fun libViews(ctx: Context, s: WidgetStyle): RemoteViews {
+            val v = RemoteViews(ctx.packageName, R.layout.widget_lib)
+            v.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(s.bgWithAlpha))
+            v.setViewOutlinePreferredRadius(R.id.w_root, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+            v.setTextColor(R.id.w_libtitle, s.fg)
+            v.setInt(R.id.w_libicon, "setColorFilter", s.fg); v.setInt(R.id.w_libclose, "setColorFilter", s.fg)
+            v.setOnClickPendingIntent(R.id.w_libclose, PendingIntent.getBroadcast(ctx, 61, Intent(ctx, MusicWidget::class.java).setAction(LIB_CLOSE),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            val lists = Spotify.playlists.value
+            if (!Spotify.signedIn.value || (lists.isEmpty() && Spotify.likedCount.value == 0)) {
+                v.setViewVisibility(R.id.w_libempty, android.view.View.VISIBLE)
+                v.setTextViewText(R.id.w_libempty, if (Spotify.signedIn.value) "Chargement…" else "Connecte Spotify dans l'app")
+                v.setTextColor(R.id.w_libempty, (s.fg and 0x00FFFFFF) or (0x99 shl 24))
+                return v
+            }
+            v.setPendingIntentTemplate(R.id.w_liblist, PendingIntent.getBroadcast(ctx, 62, Intent(ctx, MusicWidget::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE))
+            val dim = (s.fg and 0x00FFFFFF) or (0x99 shl 24)
+            fun row(title: String, sub: String, cover: Bitmap?, uri: String): RemoteViews = RemoteViews(ctx.packageName, R.layout.widget_lib_item).apply {
+                setTextViewText(R.id.w_lititle, title); setTextColor(R.id.w_lititle, s.fg)
+                setTextViewText(R.id.w_lisub, sub); setTextColor(R.id.w_lisub, dim)
+                if (cover != null) setImageViewBitmap(R.id.w_licover, cover)
+                setColorStateList(R.id.w_licover, "setBackgroundTintList", ColorStateList.valueOf((s.fg and 0x00FFFFFF) or (0x1F shl 24)))
+                setViewOutlinePreferredRadius(R.id.w_licover, 8f, TypedValue.COMPLEX_UNIT_DIP)
+                setOnClickFillInIntent(R.id.w_li, Intent().setAction(LIB_PLAY).putExtra("uri", uri))
+            }
+            val b = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(1)
+            b.addItem(0, row("Titres likés", "Playlist · ${Spotify.likedCount.value} titres", liked(), ""))
+            lists.take(40).forEachIndexed { i, p ->
+                b.addItem(i + 1L, row(p.name, "Playlist · ${p.owner}", thumb(p.image), p.uri))
+            }
+            Spotify.albums.value.take(15).forEachIndexed { i, a -> b.addItem(1000L + i, row(a.name, "Album · ${a.artist}", thumb(a.image), a.uri)) }
+            v.setRemoteAdapter(R.id.w_liblist, b.build())
+            return v
         }
 
         // ---- "the sound moved": the device's animation over the widget for ~5 s
@@ -424,6 +507,15 @@ class MusicWidget : AppWidgetProvider() {
             main.postDelayed({ if (devAnim === a) { devAnim = null; updateAll(app) } }, 5100)
         }
 
+        /** The cover, very blurred and darkened into the widget's colour: the backdrop of the device animation. */
+        private fun blurredCover(s: WidgetStyle): Bitmap? {
+            val src = lastCover ?: return null
+            val small = Bitmap.createScaledBitmap(src, 24, 24, true).copy(Bitmap.Config.ARGB_8888, true)
+            repeat(3) { BlurBackground.boxBlur(small, 3) }
+            android.graphics.Canvas(small).drawColor((s.bg and 0x00FFFFFF) or (0x66 shl 24))
+            return Bitmap.createScaledBitmap(small, 160, 160, true)
+        }
+
         private fun dev(v: RemoteViews, s: WidgetStyle) {
             val a = devAnim
             if (a == null) {
@@ -432,7 +524,9 @@ class MusicWidget : AppWidgetProvider() {
                 return
             }
             v.setViewVisibility(R.id.w_ov, android.view.View.VISIBLE)
-            v.setColorStateList(R.id.w_ov, "setBackgroundTintList", ColorStateList.valueOf((s.bg and 0x00FFFFFF) or (0xF5 shl 24)))
+            // fully opaque, with the song's cover blurred behind, like the player going out of focus
+            v.setColorStateList(R.id.w_ov, "setBackgroundTintList", ColorStateList.valueOf(s.bg or (0xFF shl 24)))
+            if (!a.applied) blurredCover(s)?.let { v.setImageViewBitmap(R.id.w_ovblur, it) }
             v.setViewOutlinePreferredRadius(R.id.w_ov, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
             v.setColorStateList(R.id.w_dev, "setBackgroundTintList", ColorStateList.valueOf(s.fg))
             // a new animation: put its drawable, then check the box, which plays it once
@@ -583,7 +677,9 @@ class MusicWidget : AppWidgetProvider() {
                 ctx, code, Intent(ctx, MusicWidget::class.java).setAction(action),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+            v.setInt(R.id.w_lib, "setColorFilter", fg)
             if (list) {
+                v.setOnClickFillInIntent(R.id.w_lib, Intent().setAction(LIB_OPEN))
                 // inside the scrolling pages: the same actions, through the list's template
                 v.setOnCheckedChangeResponse(R.id.w_prev, RemoteViews.RemoteResponse.fromFillInIntent(Intent().setAction(PREV)))
                 v.setOnCheckedChangeResponse(R.id.w_play, RemoteViews.RemoteResponse.fromFillInIntent(Intent().setAction(PLAY)))
@@ -593,6 +689,7 @@ class MusicWidget : AppWidgetProvider() {
                 v.setViewVisibility(R.id.w_blur, android.view.View.GONE)
                 return v
             }
+            v.setOnClickPendingIntent(R.id.w_lib, bc(LIB_OPEN, 60))
             // a tap flips the checkbox on the home screen at once (animation), then tells the app
             v.setOnCheckedChangeResponse(R.id.w_prev, RemoteViews.RemoteResponse.fromPendingIntent(bc(PREV, 1)))
             v.setOnCheckedChangeResponse(R.id.w_play, RemoteViews.RemoteResponse.fromPendingIntent(bc(PLAY, 2)))

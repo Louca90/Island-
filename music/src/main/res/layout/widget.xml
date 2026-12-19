@@ -48,6 +48,14 @@
                 android:textSize="10sp"
                 android:textStyle="bold"
                 android:textColor="#CCFFFFFF" />
+                <ImageView
+                    android:id="@+id/w_lib"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="4dp"
+                    android:padding="7dp"
+                    android:src="@drawable/ic_w_library"
+                    android:contentDescription="Bibliothèque" />
         </LinearLayout>
         <TextView
             android:id="@+id/w_title"
@@ -144,6 +152,9 @@
         android:backgroundTint="#FF0E0F12"
         android:clipToOutline="true"
         android:visibility="gone">
+        <!-- the player, blurred, behind the animation (a picture made by the app) -->
+        <ImageView android:id="@+id/w_ovblur" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:scaleType="centerCrop" android:alpha="0.55" android:contentDescription="@null" />
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="match_parent"

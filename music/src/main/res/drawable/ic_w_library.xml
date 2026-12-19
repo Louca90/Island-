@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Spotify-like library: two books standing, one leaning, on a shelf -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="20dp" android:height="20dp" android:viewportWidth="20" android:viewportHeight="20">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M2.6,2.4 h2.4 a1,1 0 0 1 1,1 v13 h-4.4 v-13 a1,1 0 0 1 1,-1 Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M7.6,4 h2.4 a1,1 0 0 1 1,1 v11.4 h-4.4 v-11.4 a1,1 0 0 1 1,-1 Z" />
+    <group android:rotation="-24" android:pivotX="14.8" android:pivotY="16.4">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M13.9,2.4 h2.4 a1,1 0 0 1 1,1 v13 h-4.4 v-13 a1,1 0 0 1 1,-1 Z" />
+    </group>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M0.8,17.2 h18.4 a0.8,0.8 0 0 1 0,1.6 h-18.4 a0.8,0.8 0 0 1 0,-1.6 Z" />
+</vector>

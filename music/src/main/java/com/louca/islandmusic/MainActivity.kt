@@ -3203,7 +3203,7 @@ private fun WidgetScreen(close: () -> Unit) {
         Section("Styles") {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val presets = listOf(
-                    "Fond d'écran" to st.copy(wall = true, duotone = true, pill = true, opacity = 92, radius = 30, blur = false),
+                    "Fond d'écran" to st.copy(wall = true, duotone = true, pill = true, opacity = 92, radius = 30),
                     "Lavande" to st.copy(wall = false, bg = 0xFF241A3A.toInt(), accent = 0xFF9A7FE0.toInt(), pill = true, duotone = true, opacity = 94, radius = 30),
                     "Nuit" to st.copy(wall = false, bg = 0xFF0E0F12.toInt(), accent = 0xFF1ED760.toInt(), pill = false, duotone = false, opacity = 100, radius = 28),
                     "Clair" to st.copy(wall = false, bg = 0xFFF4F2F7.toInt(), accent = 0xFF16151A.toInt(), pill = true, duotone = false, opacity = 100, radius = 28),
@@ -3282,64 +3282,6 @@ private fun WidgetScreen(close: () -> Unit) {
         val exactOk = remember(st) { ctx.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms() }
         if (!exactOk) Pill("Barre d'avancement fluide : autoriser", Color.White.copy(alpha = .12f), Color.White, modifier = Modifier.fillMaxWidth()) {
             runCatching { ctx.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}"))) }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Flou du fond d'écran", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text("Comme One UI : la couleur et l'opacité du fond deviennent la teinte du verre", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
-            }
-            LiquidSwitch(st.blur) {
-                set(st.copy(blur = it))
-                if (it && !BlurBackground.hasAccess()) runCatching {
-                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
-                }
-            }
-        }
-        AnimatedVisibility(st.blur) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Section("Intensité du flou · ${st.blurRadius}") {
-                    androidx.compose.material3.Slider(st.blurRadius.toFloat(), { set(st.copy(blurRadius = it.toInt())) }, valueRange = 10f..100f)
-                }
-                // live blur: a wallpaper that draws the blur and follows every swipe
-                val scope2 = rememberCoroutineScope()
-                var liveOn by remember { mutableStateOf(IslandWallpaper.active(ctx)) }
-                var resumedW by remember { mutableIntStateOf(0) }
-                androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { resumedW++; onPauseOrDispose { } }
-                LaunchedEffect(resumedW) { liveOn = IslandWallpaper.active(ctx); IslandWallpaper.refresh() }
-                val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
-                    if (uri != null) scope2.launch(kotlinx.coroutines.Dispatchers.IO) { LiveWall.setPhoto(ctx, uri); MusicWidget.updateAll(ctx) }
-                }
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .07f)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Flou en direct", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text(if (liveOn) "Actif : le flou suit le widget pendant que tu changes de page." else
-                        "Island Music devient ton fond d'écran (avec ta photo) et dessine le flou derrière le widget, en direct quand tu changes de page.",
-                        color = Color.White.copy(alpha = .55f), fontSize = 13.sp)
-                    if (!liveOn) Pill("Activer le flou en direct", Color.White, Color.Black, modifier = Modifier.fillMaxWidth()) {
-                        scope2.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            val ok = LiveWall.copyCurrent(ctx)
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                if (!ok && !LiveWall.hasPhoto(ctx)) toast(ctx, "Choisis d'abord la photo du fond")
-                                else runCatching {
-                                    ctx.startActivity(Intent(android.app.WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
-                                        .putExtra(android.app.WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, android.content.ComponentName(ctx, IslandWallpaper::class.java)))
-                                }
-                            }
-                        }
-                    }
-                    Pill(if (LiveWall.hasPhoto(ctx)) "Changer la photo du fond" else "Choisir la photo du fond", Color.White.copy(alpha = .1f), Color.White, modifier = Modifier.fillMaxWidth()) {
-                        pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-                }
-                val problem = remember(st, liveOn) { BlurBackground.problem(ctx) }
-                if (problem != null) Text(problem, color = Color(0xFFFFB340), fontSize = 13.sp)
-                else {
-                    // the piece of wallpaper the widget will show, so you can see it works
-                    val piece = remember(st) { BlurBackground.get(ctx, MusicWidget.previewStyle(ctx, st)) }
-                    if (piece != null) Image(piece.asImageBitmap(), "Aperçu du flou", contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(st.radius.dp)))
-                    Text("Si tu déplaces le widget ou changes de fond, touche-le une fois pour le recaler.", color = Color.White.copy(alpha = .5f), fontSize = 13.sp)
-                }
-            }
         }
         Pill("Ajouter à l'écran d'accueil", Green, Color.Black, modifier = Modifier.fillMaxWidth()) {
             val mgr = android.appwidget.AppWidgetManager.getInstance(ctx)
