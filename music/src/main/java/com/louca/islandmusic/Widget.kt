@@ -170,6 +170,10 @@ class MusicWidget : AppWidgetProvider() {
             }
             return
         }
+        if (action == OPEN) {
+            runCatching { ctx.startActivity(Intent(ctx, MainActivity::class.java).putExtra("fromWidget", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            return
+        }
         if (action == SEEK) {
             Spotify.init(ctx)
             val pending = goAsync()
@@ -177,8 +181,8 @@ class MusicWidget : AppWidgetProvider() {
                 val tc = NowSource.control()
                 val np = NowSource.current()
                 val d = np?.dur ?: 0
-                val to = (d * intent.getFloatExtra("frac", 0f)).toLong()
-                if (d > 0) { if (np?.local == true && tc != null) tc.seekTo(to) else Spotify.seek(to) }
+                val to = if (intent.hasExtra("ms")) intent.getLongExtra("ms", 0) else (d * intent.getFloatExtra("frac", 0f)).toLong()
+                if (d > 0 || intent.hasExtra("ms")) { if (np?.local == true && tc != null) tc.seekTo(to) else Spotify.seek(to) }
                 updateAll(ctx)
                 pending.finish()
             }
@@ -222,6 +226,8 @@ class MusicWidget : AppWidgetProvider() {
         const val NEXT = "com.louca.islandmusic.W_NEXT"
         const val SEEK = "com.louca.islandmusic.W_SEEK"
         const val TICK = "com.louca.islandmusic.W_TICK"
+        const val OPEN = "com.louca.islandmusic.W_OPEN"
+        private val LINE_IDS = intArrayOf(R.id.w_l0, R.id.w_l1, R.id.w_l2, R.id.w_l3, R.id.w_l4, R.id.w_l5, R.id.w_l6, R.id.w_l7, R.id.w_l8)
         private val SEEK_IDS = intArrayOf(R.id.w_seek0, R.id.w_seek1, R.id.w_seek2, R.id.w_seek3, R.id.w_seek4,
             R.id.w_seek5, R.id.w_seek6, R.id.w_seek7, R.id.w_seek8, R.id.w_seek9)
         private var ticks = 0
@@ -248,7 +254,8 @@ class MusicWidget : AppWidgetProvider() {
             val pi = PendingIntent.getBroadcast(ctx, 30, Intent(ctx, MusicWidget::class.java).setAction(TICK),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             if (!playing || !hasWidgets) { am.cancel(pi); return }
-            val at = android.os.SystemClock.elapsedRealtime() + 3000
+            val wait = lyricNext.takeIf { it in 1..2999 } ?: 3000L
+            val at = android.os.SystemClock.elapsedRealtime() + wait
             if (am.canScheduleExactAlarms()) am.setExact(android.app.AlarmManager.ELAPSED_REALTIME, at, pi)
             else am.set(android.app.AlarmManager.ELAPSED_REALTIME, at, pi)
         }
@@ -262,8 +269,7 @@ class MusicWidget : AppWidgetProvider() {
             val mgr = AppWidgetManager.getInstance(ctx)
             val ids = mgr.getAppWidgetIds(ComponentName(ctx, MusicWidget::class.java))
             val n = np()
-            schedule(ctx, n?.playing == true, ids.isNotEmpty())
-            if (ids.isEmpty()) return
+            if (ids.isEmpty()) { schedule(ctx, false, false); return }
             if (WidgetPrefs.style.value == WidgetStyle()) WidgetPrefs.load(ctx)
             // the phone's session has the cover right away; when it doesn't (yet), the Web API's for the same song
             val key = n?.coverKey
@@ -299,6 +305,7 @@ class MusicWidget : AppWidgetProvider() {
                 }
             }
             push(ctx, mgr, ids)
+            schedule(ctx, n?.playing == true, true)  // after drawing: it knows when the next lyric line comes
         }
 
         /** A cover from a web address (Spotify's image server) or from the phone (content://…). */
@@ -374,6 +381,13 @@ class MusicWidget : AppWidgetProvider() {
                 s.duotone -> duotone(lastCover!!, s, (lastCoverUrl ?: "") + "#" + System.identityHashCode(lastCover))
                 else -> lastCover!!
             }
+            val ly = if (Spotify.lyricsOn.value && n != null) lyricsFor(ctx, mgr, ids, n) else null
+            if (ly?.synced != null) {
+                // two pages: the player, and below it the synced lyrics (scroll down in the widget)
+                ids.forEach { id -> mgr.updateAppWidget(id, listViews(ctx, mgr, id, s, n!!, blurBmp, cover, ly.synced)) }
+                return
+            }
+            lyricNext = 0L
             // one look for a square widget, another (cover on the left, times shown) once it's wide
             val square = fill(ctx, RemoteViews(ctx.packageName, R.layout.widget), s, n, blurBmp, cover)
             val wide = fill(ctx, RemoteViews(ctx.packageName, R.layout.widget_wide), s, n, blurBmp, cover)
@@ -381,13 +395,96 @@ class MusicWidget : AppWidgetProvider() {
             mgr.updateAppWidget(ids, v)
         }
 
-        private fun fill(ctx: Context, v: RemoteViews, s: WidgetStyle, n: NowPlaying?, blurBmp: Bitmap?, cover: Bitmap): RemoteViews {
+        // ---- lyrics page
+
+        private var lyKey: String? = null
+        private var lyVal: Lyrics? = null
+        private var lyLoading: String? = null
+        /** ms until the next lyric line, so the widget is redrawn right when it changes (0 = no lyrics). */
+        @Volatile var lyricNext = 0L
+
+        /** The song's lyrics if already found; otherwise starts looking and redraws when found. */
+        private fun lyricsFor(ctx: Context, mgr: AppWidgetManager, ids: IntArray, n: NowPlaying): Lyrics? {
+            val key = n.title + "|" + n.artist
+            if (key == lyKey) return lyVal
+            if (lyLoading != key) {
+                lyLoading = key
+                val web = Spotify.playback.value?.track?.takeIf { it.name == n.title }
+                val t = web ?: Track("w:$key", "", n.title, n.artist.split(", ").filter { it.isNotBlank() }, "", null, null, n.dur)
+                Spotify.scope.launch {
+                    val r = runCatching { LyricsFinder.find(t) }.getOrNull()
+                    if (lyLoading == key) { lyKey = key; lyVal = r; push(ctx, mgr, ids) }
+                }
+            }
+            return null
+        }
+
+        private fun sizeDp(mgr: AppWidgetManager, id: Int, ctx: Context): Pair<Int, Int> {
+            val o = mgr.getAppWidgetOptions(id)
+            val land = ctx.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            val w = o.getInt(if (land) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).takeIf { it > 0 } ?: 160
+            val h = o.getInt(if (land) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).takeIf { it > 0 } ?: 160
+            return w to h
+        }
+
+        private fun listViews(ctx: Context, mgr: AppWidgetManager, id: Int, s: WidgetStyle, n: NowPlaying, blurBmp: Bitmap?, cover: Bitmap,
+                              lines: List<Pair<Long, String>>): RemoteViews {
+            val (wdp, hdp) = sizeDp(mgr, id, ctx)
+            val root = RemoteViews(ctx.packageName, R.layout.widget_list)
+            val live = s.blur && IslandWallpaper.active(ctx)
+            val tint = (s.bg and 0x00FFFFFF) or ((s.opacity * 255 / 100 * 55 / 100) shl 24)
+            root.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(when { live -> tint; blurBmp != null -> 0; else -> s.bgWithAlpha }))
+            if (blurBmp != null) { root.setViewVisibility(R.id.w_blur, android.view.View.VISIBLE); root.setImageViewBitmap(R.id.w_blur, blurBmp) }
+            else root.setViewVisibility(R.id.w_blur, android.view.View.GONE)
+            root.setViewOutlinePreferredRadius(R.id.w_root, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+            // every tap inside the pages goes through one template (the system's rule for scrolling widgets)
+            root.setPendingIntentTemplate(R.id.w_list, PendingIntent.getBroadcast(ctx, 50, Intent(ctx, MusicWidget::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE))
+
+            val player = fill(ctx, RemoteViews(ctx.packageName, if (wdp >= 230) R.layout.widget_wide else R.layout.widget), s, n, null, cover, list = true)
+            player.setViewLayoutHeight(R.id.w_box, hdp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+
+            val lv = RemoteViews(ctx.packageName, R.layout.widget_lyrics)
+            lv.setViewLayoutHeight(R.id.w_lbox, hdp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+            lv.setImageViewBitmap(R.id.w_lcover, cover)
+            lv.setViewOutlinePreferredRadius(R.id.w_lcover, 6f, TypedValue.COMPLEX_UNIT_DIP)
+            lv.setTextViewText(R.id.w_ltitle, n.title + if (n.artist.isNotBlank()) " · ${n.artist}" else "")
+            lv.setTextColor(R.id.w_ltitle, (s.fg and 0x00FFFFFF) or (0xCC shl 24))
+            lv.setOnClickFillInIntent(R.id.w_lhead, Intent().setAction(OPEN))
+            // the window of lines around the one being sung, as many as fit
+            val pos = n.position()
+            val cur = lines.indexOfLast { it.first <= pos + 250 }.coerceAtLeast(0)
+            val fit = ((hdp - 54) / 24).coerceIn(2, LINE_IDS.size)
+            val start = (cur - 1).coerceIn(0, (lines.size - fit).coerceAtLeast(0))
+            val hi = if (s.pill) s.accent else s.fg
+            LINE_IDS.forEachIndexed { k, vid ->
+                val li = start + k
+                if (k >= fit || li >= lines.size) { lv.setViewVisibility(vid, android.view.View.GONE); return@forEachIndexed }
+                lv.setViewVisibility(vid, android.view.View.VISIBLE)
+                lv.setTextViewText(vid, lines[li].second.ifBlank { "♪" })
+                val now = li == cur
+                lv.setTextColor(vid, if (now) hi else (s.fg and 0x00FFFFFF) or ((if (li < cur) 0x40 else 0x70) shl 24))
+                lv.setTextViewTextSize(vid, TypedValue.COMPLEX_UNIT_SP, if (now) 16f else 13f)
+                // tap a line: jump there in the song
+                lv.setOnClickFillInIntent(vid, Intent().setAction(SEEK).putExtra("ms", lines[li].first))
+            }
+            val next = lines.getOrNull(cur + 1)?.first
+            lyricNext = if (next != null && n.playing) (next - pos).coerceIn(150, 3000) else 0L
+
+            val items = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(2)
+                .addItem(1, player).addItem(2, lv).build()
+            root.setRemoteAdapter(R.id.w_list, items)
+            return root
+        }
+
+        private fun fill(ctx: Context, v: RemoteViews, s: WidgetStyle, n: NowPlaying?, blurBmp: Bitmap?, cover: Bitmap, list: Boolean = false): RemoteViews {
             val fg = s.fg
             val dim = (fg and 0x00FFFFFF) or (0x9E shl 24)
             val live = s.blur && IslandWallpaper.active(ctx)
             // live blur: the wallpaper draws the blurred photo behind; the widget is only a light tint over it
             val tint = (s.bg and 0x00FFFFFF) or ((s.opacity * 255 / 100 * 55 / 100) shl 24)
-            v.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(when { live -> tint; blurBmp != null -> 0; else -> s.bgWithAlpha }))
+            // in the scrolling version, the list's frame draws the background: the page itself stays clear
+            v.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(when { list -> 0; live -> tint; blurBmp != null -> 0; else -> s.bgWithAlpha }))
             if (blurBmp != null) { v.setViewVisibility(R.id.w_blur, android.view.View.VISIBLE); v.setImageViewBitmap(R.id.w_blur, blurBmp) }
             else v.setViewVisibility(R.id.w_blur, android.view.View.GONE)
             v.setViewOutlinePreferredRadius(R.id.w_root, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
@@ -435,6 +532,16 @@ class MusicWidget : AppWidgetProvider() {
                 ctx, code, Intent(ctx, MusicWidget::class.java).setAction(action),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+            if (list) {
+                // inside the scrolling pages: the same actions, through the list's template
+                v.setOnCheckedChangeResponse(R.id.w_prev, RemoteViews.RemoteResponse.fromFillInIntent(Intent().setAction(PREV)))
+                v.setOnCheckedChangeResponse(R.id.w_play, RemoteViews.RemoteResponse.fromFillInIntent(Intent().setAction(PLAY)))
+                v.setOnCheckedChangeResponse(R.id.w_next, RemoteViews.RemoteResponse.fromFillInIntent(Intent().setAction(NEXT)))
+                SEEK_IDS.forEachIndexed { i, id -> v.setOnClickFillInIntent(id, Intent().setAction(SEEK).putExtra("frac", (i + .5f) / 10f)) }
+                v.setOnClickFillInIntent(R.id.w_cover, Intent().setAction(OPEN))
+                v.setViewVisibility(R.id.w_blur, android.view.View.GONE)
+                return v
+            }
             // a tap flips the checkbox on the home screen at once (animation), then tells the app
             v.setOnCheckedChangeResponse(R.id.w_prev, RemoteViews.RemoteResponse.fromPendingIntent(bc(PREV, 1)))
             v.setOnCheckedChangeResponse(R.id.w_play, RemoteViews.RemoteResponse.fromPendingIntent(bc(PLAY, 2)))
@@ -593,5 +700,49 @@ object BlurBackground {
         }
         pass(px, tmp, true); pass(tmp, px, false)
         bmp.setPixels(px, 0, w, 0, 0, w, h)
+    }
+}
+
+/**
+ * Reads a screenshot of the home screen and finds its two colours: the one that covers the most
+ * (the wallpaper's tone → a dark background) and the vivid one repeated on many small shapes
+ * (the icons' colour → the play button). Colours are grouped by hue / saturation / brightness so
+ * shades of the same colour count together; the icons are what's left once the background tones are set aside.
+ */
+object ThemeFromImage {
+    data class Proposal(val wallpaper: Int, val icons: Int, val bg: Int, val accent: Int)
+
+    fun analyze(src: Bitmap): Proposal? {
+        val w = 160; val h = (src.height * w / src.width.coerceAtLeast(1)).coerceIn(40, 400)
+        val b = Bitmap.createScaledBitmap(src, w, h, true)
+        val px = IntArray(w * h); b.getPixels(px, 0, w, 0, 0, w, h)
+        // skip the status bar and the navigation bar
+        val from = (h * .04f).toInt() * w; val to = (h * .97f).toInt() * w
+        data class Bin(var n: Int = 0, var r: Long = 0, var g: Long = 0, var bl: Long = 0)
+        val bins = HashMap<Int, Bin>()
+        val hsv = FloatArray(3)
+        for (i in from until to) {
+            val c = px[i]
+            android.graphics.Color.colorToHSV(c, hsv)
+            val key = (hsv[0] / 15f).toInt() * 100 + (hsv[1] * 4).toInt().coerceAtMost(3) * 10 + (hsv[2] * 5).toInt().coerceAtMost(4)
+            val bin = bins.getOrPut(key) { Bin() }
+            bin.n++; bin.r += c shr 16 and 255; bin.g += c shr 8 and 255; bin.bl += c and 255
+        }
+        if (bins.isEmpty()) return null
+        fun avg(bn: Bin) = android.graphics.Color.rgb((bn.r / bn.n).toInt(), (bn.g / bn.n).toInt(), (bn.bl / bn.n).toInt())
+        val sorted = bins.entries.sortedByDescending { it.value.n }
+        val wall = avg(sorted.first().value)
+        val wallHsv = FloatArray(3); android.graphics.Color.colorToHSV(wall, wallHsv)
+        // the icons: vivid and fairly bright, but not the wallpaper's own most common tones
+        val bigTones = sorted.take(3).map { it.key }.toSet()
+        val icon = sorted.filter { (k, v) ->
+            val sat = (k / 10 % 10) / 4f; val v5 = (k % 10) / 5f
+            k !in bigTones && sat >= .4f && v5 >= .4f && v.n > (to - from) / 400
+        }.maxByOrNull { (k, v) -> v.n * (1f + (k / 10 % 10) / 3f) }?.value?.let(::avg)
+            ?: android.graphics.Color.HSVToColor(floatArrayOf(wallHsv[0], .45f, .85f))
+        val iconHsv = FloatArray(3); android.graphics.Color.colorToHSV(icon, iconHsv)
+        val bg = android.graphics.Color.HSVToColor(floatArrayOf(wallHsv[0], (wallHsv[1] * .9f + .15f).coerceAtMost(.7f), .16f))
+        val accent = android.graphics.Color.HSVToColor(floatArrayOf(iconHsv[0], iconHsv[1].coerceIn(.3f, .7f), iconHsv[2].coerceIn(.7f, .92f)))
+        return Proposal(wall, icon, bg, accent)
     }
 }

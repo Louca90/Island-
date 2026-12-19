@@ -83,6 +83,12 @@ object Spotify {
     val devices = MutableStateFlow<List<Device>>(emptyList())
     val liked = MutableStateFlow<Boolean?>(null)
     val authError = MutableStateFlow<String?>(null)
+    /** The login predates the library permissions: reconnect once to see every playlist. */
+    val needsReconnect = MutableStateFlow(false)
+    private fun hasScopes(granted: String) = "playlist-read-private" in granted.split(' ')
+    /** Lyrics: in the player and in the widget (can be turned off in the settings). */
+    val lyricsOn = MutableStateFlow(true)
+    fun setLyrics(on: Boolean) { lyricsOn.value = on; prefs.edit().putBoolean("lyrics", on).apply(); MusicWidget.updateAll(app) }
     /** Background reacts to the bass (needs the microphone permission). */
     val bassOn = MutableStateFlow(true)
     fun setBass(on: Boolean) { bassOn.value = on; prefs.edit().putBoolean("bass", on).apply() }
@@ -100,6 +106,8 @@ object Spotify {
         expires = prefs.getLong("expires", 0)
         signedIn.value = !prefs.getString("refresh", null).isNullOrBlank()
         bassOn.value = prefs.getBoolean("bass", true)
+        lyricsOn.value = prefs.getBoolean("lyrics", true)
+        needsReconnect.value = signedIn.value && !hasScopes(prefs.getString("granted", "") ?: "")
         AudioStateHolder.am = app.getSystemService(android.media.AudioManager::class.java)
     }
 
@@ -122,7 +130,7 @@ object Spotify {
     const val REDIRECT = "http://127.0.0.1:$PORT/callback"
 
     private const val SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing " +
-        "user-library-read user-library-modify"
+        "user-library-read user-library-modify playlist-read-private playlist-read-collaborative"
 
     /**
      * Opens the Spotify sign-in page. Spotify only accepts https or a loopback IP as redirect, so the app
@@ -197,6 +205,8 @@ object Spotify {
 
     private fun saveTokens(r: JSONObject) {
         access = r.getString("access_token")
+        // what this login is allowed to do: older logins can't read private playlists (that's why only « Titres likés » showed)
+        r.optString("scope").takeIf { it.isNotBlank() }?.let { prefs.edit().putString("granted", it).apply(); needsReconnect.value = !hasScopes(it) }
         expires = System.currentTimeMillis() + r.optLong("expires_in", 3600) * 1000 - 60_000
         val e = prefs.edit().putString("access", access).putLong("expires", expires)
         r.optString("refresh_token").takeIf { it.isNotBlank() }?.let { e.putString("refresh", it) }
@@ -338,20 +348,44 @@ object Spotify {
     val playlists = MutableStateFlow<List<Playlist>>(emptyList())
     val likedTracks = MutableStateFlow<List<Track>>(emptyList())
 
+    data class Album(val uri: String, val name: String, val artist: String, val image: String?)
+
+    val albums = MutableStateFlow<List<Album>>(emptyList())
+    val likedCount = MutableStateFlow(0)
+    private var meId = ""
+
     suspend fun refreshLibrary() {
-        call("GET", "/me/playlists?limit=50")?.takeIf { it.code == 200 }?.let { r ->
-            val a = JSONObject(r.body).optJSONArray("items") ?: JSONArray()
-            playlists.value = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { j ->
-                val imgs = j.optJSONArray("images")
-                Playlist(
-                    j.optString("uri"), j.optString("name"), j.optJSONObject("owner")?.optString("display_name") ?: "",
+        if (meId.isBlank()) call("GET", "/me")?.takeIf { it.code == 200 }?.let { meId = JSONObject(it.body).optString("id") }
+        // every page of playlists: the ones you made, follow, or that are shared with you
+        val out = ArrayList<Playlist>()
+        var path: String? = "/me/playlists?limit=50"
+        while (path != null && out.size < 400) {
+            val r = call("GET", path)?.takeIf { it.code == 200 } ?: break
+            val j = JSONObject(r.body)
+            val a = j.optJSONArray("items") ?: JSONArray()
+            for (i in 0 until a.length()) {
+                val p = a.optJSONObject(i) ?: continue
+                val imgs = p.optJSONArray("images")
+                out.add(Playlist(
+                    p.optString("uri"), p.optString("name"), p.optJSONObject("owner")?.optString("display_name") ?: "",
                     imgs?.optJSONObject(0)?.optString("url"),
-                    j.optJSONObject("tracks")?.optInt("total") ?: j.optJSONObject("items")?.optInt("total") ?: 0,
-                )
+                    p.optJSONObject("tracks")?.optInt("total") ?: p.optJSONObject("items")?.optInt("total") ?: 0,
+                ))
+            }
+            path = j.optString("next").takeIf { it.startsWith("https://api.spotify.com/v1") }?.removePrefix("https://api.spotify.com/v1")
+        }
+        if (out.isNotEmpty() || playlists.value.isEmpty()) playlists.value = out
+        call("GET", "/me/albums?limit=50")?.takeIf { it.code == 200 }?.let { r ->
+            val a = JSONObject(r.body).optJSONArray("items") ?: JSONArray()
+            albums.value = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optJSONObject("album") }.map { al ->
+                Album(al.optString("uri"), al.optString("name"),
+                    (al.optJSONArray("artists")?.optJSONObject(0)?.optString("name")) ?: "", al.optJSONArray("images")?.optJSONObject(0)?.optString("url"))
             }
         }
         call("GET", "/me/tracks?limit=50")?.takeIf { it.code == 200 }?.let { r ->
-            val a = JSONObject(r.body).optJSONArray("items") ?: JSONArray()
+            val j = JSONObject(r.body)
+            likedCount.value = j.optInt("total")
+            val a = j.optJSONArray("items") ?: JSONArray()
             likedTracks.value = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optJSONObject("track")?.let(::parseTrack) }
         }
     }
@@ -363,6 +397,11 @@ object Spotify {
 
     /** Liked songs: played as a list, starting at [start]. */
     fun playLiked(start: Int = 0) = scope.launch {
+        // the real « Titres likés » collection (all of them, like Spotify), else the first 50 as a list
+        if (meId.isNotBlank() && start == 0) {
+            val r = call("PUT", "/me/player/play" + deviceParam(), JSONObject().put("context_uri", "spotify:user:$meId:collection").toString())
+            if (r != null && r.code in 200..299) { after(600); return@launch }
+        }
         val uris = JSONArray(); likedTracks.value.forEach { uris.put(it.uri) }
         if (uris.length() == 0) return@launch
         call("PUT", "/me/player/play" + deviceParam(), JSONObject().put("uris", uris).put("offset", JSONObject().put("position", start)).toString())

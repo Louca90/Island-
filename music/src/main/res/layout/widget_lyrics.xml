@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- lyrics page: a tiny cover and the song on top, then the lines, the one being sung brighter and bigger -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_lbox"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:padding="14dp"
+    android:orientation="vertical">
+    <LinearLayout
+        android:id="@+id/w_lhead"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <ImageView android:id="@+id/w_lcover" android:layout_width="24dp" android:layout_height="24dp"
+            android:background="@drawable/wbg" android:clipToOutline="true" android:scaleType="centerCrop" android:contentDescription="Pochette" />
+        <TextView android:id="@+id/w_ltitle" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+            android:layout_marginStart="8dp" android:singleLine="true" android:ellipsize="end" android:textSize="12sp"
+            android:textStyle="bold" android:textColor="#CCFFFFFF" />
+    </LinearLayout>
+        <TextView android:id="@+id/w_l0" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:maxLines="2" android:ellipsize="end" android:textSize="13sp"
+            android:textStyle="bold" android:textColor="#66FFFFFF" />
+        <TextView android:id="@+id/w_l1" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:maxLines="2" android:ellipsize="end" android:textSize="13sp"
+            android:textStyle="bold" android:textColor="#66FFFFFF" />
+        <TextView android:id="@+id/w_l2" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:maxLines="2" android:ellipsize="end" android:textSize="13sp"
+            android:textStyle="bold" android:textColor="#66FFFFFF" />
+        <TextView android:id="@+id/w_l3" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:maxLines="2" android:ellipsize="end" android:textSize="13sp"
+            android:textStyle="bold" android:textColor="#66FFFFFF" />
+        <TextView android:id="@+id/w_l4" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:maxLines="2" android:ellipsize="end" android:textSize="13sp"
+            android:textStyle="bold" android:textColor="#66FFFFFF" />
+        <TextView android:id="@+id/w_l5" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:maxLines="2" android:ellipsize="end" android:textSize="13sp"
+            android:textStyle="bold" android:textColor="#66FFFFFF" />
+        <TextView android:id="@+id/w_l6" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:maxLines="2" android:ellipsize="end" android:textSize="13sp"
+            android:textStyle="bold" android:textColor="#66FFFFFF" />
+        <TextView android:id="@+id/w_l7" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:maxLines="2" android:ellipsize="end" android:textSize="13sp"
+            android:textStyle="bold" android:textColor="#66FFFFFF" />
+        <TextView android:id="@+id/w_l8" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:maxLines="2" android:ellipsize="end" android:textSize="13sp"
+            android:textStyle="bold" android:textColor="#66FFFFFF" />
+</LinearLayout>

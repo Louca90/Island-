@@ -126,6 +126,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
@@ -450,7 +451,7 @@ private fun PlayerScreen() {
         androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f)) { page ->
             Column(Modifier.fillMaxSize().padding(horizontal = if (landscape) 28.dp else 20.dp)) {
                 val openDevices = { devicesOpen = true; Spotify.scope.launch { Spotify.refreshDevices() }; Unit }
-                val extras: @Composable () -> Unit = { DeviceButton(pb?.device, openDevices); GearButton { AppUi.settings.value = true } }
+                val extras: @Composable () -> Unit = { LibraryButton(); DeviceButton(pb?.device, openDevices); GearButton { AppUi.settings.value = true } }
                 when (page) {
                     1 -> ClockPage(pb, cover, accent, landscape)
                     2 -> PcPage(pb, cover, landscape)
@@ -492,6 +493,10 @@ private fun PlayerScreen() {
         }
         AnimatedVisibility(widgetOpen, enter = fadeIn(tween(220)), exit = fadeOut(tween(220))) {
             WidgetScreen { AppUi.widget.value = false }
+        }
+        val libOpen by AppUi.library.collectAsState()
+        AnimatedVisibility(libOpen, enter = fadeIn(tween(220)) + androidx.compose.animation.slideInVertically { it / 10 }, exit = fadeOut(tween(200))) {
+            LibrarySheet { AppUi.library.value = false }
         }
         PcSheets()  // guide can open from the settings: keep it above them
     }
@@ -597,7 +602,8 @@ private fun Portrait(pb: Playback, t: Track, cover: android.graphics.Bitmap?, ac
         VolumeBar(pb)
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TabPill("Paroles", view == 1) { view = if (view == 1) 0 else 1 }
+            val lyricsOn by Spotify.lyricsOn.collectAsState()
+            if (lyricsOn) TabPill("Paroles", view == 1) { view = if (view == 1) 0 else 1 }
             TabPill("File d'attente", view == 2) { view = if (view == 2) 0 else 2 }
             Spacer(Modifier.weight(1f))
             extras()
@@ -625,7 +631,9 @@ private fun Landscape(pb: Playback, t: Track, cover: android.graphics.Bitmap?, a
         Spacer(Modifier.width(36.dp))
         Column(Modifier.fillMaxHeight().weight(.54f)) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TabPill("Paroles", tab == 0) { tab = 0 }
+                val lyricsOn by Spotify.lyricsOn.collectAsState()
+                LaunchedEffect(lyricsOn) { if (!lyricsOn) tab = 1 }
+                if (lyricsOn) TabPill("Paroles", tab == 0) { tab = 0 }
                 TabPill("File d'attente", tab == 1) { tab = 1 }
                 Spacer(Modifier.weight(1f))
                 extras()
@@ -817,9 +825,10 @@ private fun VolumeBar(pb: Playback) {
 private fun TabPill(label: String, on: Boolean, onClick: () -> Unit) {
     val bg by animateColorAsState(if (on) Color.White else Color.White.copy(alpha = .1f), tween(220), label = "tp")
     val fg by animateColorAsState(if (on) Color.Black else Color.White.copy(alpha = .75f), tween(220), label = "tf")
+    val click by rememberUpdatedState(onClick)
     Box(
         Modifier.height(36.dp).clip(RoundedCornerShape(18.dp)).background(bg)
-            .pointerInput(Unit) { detectTapGestures { onClick() } }.padding(horizontal = 16.dp),
+            .pointerInput(Unit) { detectTapGestures { click() } }.padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) { Text(label, color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
 }
@@ -1821,6 +1830,7 @@ private fun MiniPlayer(pb: Playback?, cover: android.graphics.Bitmap?) {
 private object AppUi {
     val settings = kotlinx.coroutines.flow.MutableStateFlow(false)
     val widget = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val library = kotlinx.coroutines.flow.MutableStateFlow(false)
     /** Ask the main pager to show a page (0 player, 1 clock, 2 PC). */
     val goPage = kotlinx.coroutines.flow.MutableStateFlow(-1)
 }
@@ -1875,6 +1885,7 @@ private fun SettingsScreen(close: () -> Unit) {
     val signedIn by Spotify.signedIn.collectAsState()
     val clientId by Spotify.clientId.collectAsState()
     val bassOn by Spotify.bassOn.collectAsState()
+    val lyricsOnS by Spotify.lyricsOn.collectAsState()
     val askMic = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { if (!it) Spotify.setBass(false) }
     // PC
@@ -1952,6 +1963,9 @@ private fun SettingsScreen(close: () -> Unit) {
             SwitchRow("Mise à jour instantanée", if (instant) "le widget suit Spotify tout seul, même app fermée" else "à autoriser : accès aux notifications", instant) {
                 MediaWatcher.openSettings(ctx)
             }
+        },
+        SetGroup("Paroles", if (lyricsOnS) "Dans le lecteur et le widget" else "Désactivées", MIcons.Rounded.Lyrics, Color(0xFFFF375F)) {
+            SwitchRow("Afficher les paroles", "l'onglet Paroles du lecteur et la page paroles du widget (en faisant défiler)", lyricsOnS) { Spotify.setLyrics(it) }
         },
         SetGroup("Fond animé", if (bassOn) "Réagit aux basses" else "Suit la pochette", MIcons.Rounded.GraphicEq, Color(0xFFBF5AF2)) {
             SwitchRow("Réagit aux basses", "si le son vient d'un autre appareil, le micro écoute la pièce (rien n'est enregistré)", bassOn) { on ->
@@ -3200,6 +3214,36 @@ private fun WidgetScreen(close: () -> Unit) {
                 }
             }
         }
+        // a screenshot of the home screen → its wallpaper tone and its icons' colour → a proposed theme
+        var prop by remember { mutableStateOf<ThemeFromImage.Proposal?>(null) }
+        val scopeT = rememberCoroutineScope()
+        val shot = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri != null) scopeT.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val bmp = runCatching { ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) } }.getOrNull()
+                prop = bmp?.let { ThemeFromImage.analyze(it) }
+            }
+        }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .07f)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Thème depuis une capture", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("Fais une capture de ton écran d'accueil : l'app trouve la couleur du fond et celle des icônes, et te propose le thème.",
+                color = Color.White.copy(alpha = .55f), fontSize = 13.sp)
+            prop?.let { pr ->
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf("Fond d'écran" to pr.wallpaper, "Icônes" to pr.icons, "Widget" to pr.bg, "Bouton" to pr.accent).forEachIndexed { i, (n, c) ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.enterBlur(i)) {
+                            Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(Color(c)).border(1.dp, Color.White.copy(alpha = .15f), RoundedCornerShape(13.dp)))
+                            Text(n, color = Color.White.copy(alpha = .6f), fontSize = 11.sp)
+                        }
+                    }
+                }
+                Pill("Appliquer ce thème", Color(pr.accent), Color(if (WidgetStyle.lum(pr.accent) > .55f) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()), modifier = Modifier.fillMaxWidth()) {
+                    set(st.copy(wall = false, bg = pr.bg, accent = pr.accent, pill = true, duotone = true, opacity = 94, radius = 30))
+                }
+            }
+            Pill(if (prop == null) "Choisir la capture" else "Une autre capture", Color.White.copy(alpha = .1f), Color.White, modifier = Modifier.fillMaxWidth()) {
+                shot.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Couleurs du fond d'écran", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -3726,4 +3770,105 @@ private fun StillBackdrop(modifier: Modifier) {
             }
         },
     )
+}
+
+
+// ---- Spotify library: everything you saved, one tap plays it
+
+/** Spotify's own « Your Library » mark: two books standing and one leaning. */
+@Composable
+private fun LibraryButton() {
+    Tap(40.dp, "Bibliothèque", { AppUi.library.value = true }) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(19.dp)) {
+                val w = size.width; val sw = w * .13f
+                drawLine(Color.White, Offset(w * .16f, w * .12f), Offset(w * .16f, w * .9f), sw, StrokeCap.Round)
+                drawLine(Color.White, Offset(w * .42f, w * .12f), Offset(w * .42f, w * .9f), sw, StrokeCap.Round)
+                drawLine(Color.White, Offset(w * .62f, w * .18f), Offset(w * .9f, w * .88f), sw, StrokeCap.Round)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibrarySheet(close: () -> Unit) {
+    val ctx = LocalContext.current
+    val lists by Spotify.playlists.collectAsState()
+    val albums by Spotify.albums.collectAsState()
+    val likedN by Spotify.likedCount.collectAsState()
+    val reconnect by Spotify.needsReconnect.collectAsState()
+    var loading by remember { mutableStateOf(true) }
+    var filter by remember { mutableIntStateOf(0) }  // 0 all · 1 playlists · 2 albums
+    LaunchedEffect(Unit) { runCatching { Spotify.refreshLibrary() }; loading = false }
+    BackHandler { close() }
+    fun play(uri: String?) {
+        if (uri == null) Spotify.playLiked() else Spotify.playContext(uri)
+        close()
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xF00C0C0F)).pointerInput(Unit) { detectTapGestures { } }) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp, bottom = 12.dp)) {
+                Text("Bibliothèque", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Tap(44.dp, "Fermer", close) {
+                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.Icon(MIcons.Rounded.Close, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                TabPill("Tout", filter == 0) { filter = 0 }
+                TabPill("Playlists", filter == 1) { filter = 1 }
+                TabPill("Albums", filter == 2) { filter = 2 }
+            }
+            if (reconnect) Row(
+                Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(16.dp)).background(Color(0x332EC4B6))
+                    .clickable { Spotify.signIn(ctx) }.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Reconnecte Spotify une fois pour voir toutes tes playlists (même privées)", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Text("Reconnecter", color = Green, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().edgeBlur(top = 8.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (filter != 2) item("liked") {
+                    LibRow("Titres likés", "Playlist · $likedN titres", null, liked = true, i = 0) { play(null) }
+                }
+                if (filter != 2) items(lists.size, key = { "p" + lists[it].uri }) { i ->
+                    val p = lists[i]
+                    LibRow(p.name, "Playlist · ${p.owner}" + (if (p.count > 0) " · ${p.count} titres" else ""), p.image, i = i + 1) { play(p.uri) }
+                }
+                if (filter != 1) items(albums.size, key = { "a" + albums[it].uri }) { i ->
+                    val a = albums[i]
+                    LibRow(a.name, "Album · ${a.artist}", a.image, i = i + 1) { play(a.uri) }
+                }
+                if (loading && lists.isEmpty()) item { Text("Chargement…", color = Color.White.copy(alpha = .5f), fontSize = 14.sp, modifier = Modifier.padding(16.dp)) }
+                item { Spacer(Modifier.height(30.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibRow(title: String, sub: String, image: String?, liked: Boolean = false, i: Int, onClick: () -> Unit) {
+    val img by produceState(Covers.cached(image), image) { value = Covers.load(image) }
+    var down by remember { mutableStateOf(false) }
+    val click by rememberUpdatedState(onClick)
+    Row(
+        Modifier.fillMaxWidth().enterBlur(i).jelly(down, .5f).clip(RoundedCornerShape(14.dp))
+            .pointerInput(Unit) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { click() }) }
+            .padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(
+            if (liked) Brush.linearGradient(listOf(Color(0xFF4B2BD6), Color(0xFF8FB6E8))) else SolidColor(Color.White.copy(alpha = .08f))),
+            contentAlignment = Alignment.Center) {
+            if (liked) androidx.compose.material3.Icon(MIcons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(24.dp))
+            else img?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+                ?: androidx.compose.material3.Icon(MIcons.Rounded.MusicNote, null, tint = Color.White.copy(alpha = .4f), modifier = Modifier.size(24.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, color = Color.White.copy(alpha = .55f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }
