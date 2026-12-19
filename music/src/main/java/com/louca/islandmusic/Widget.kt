@@ -174,11 +174,12 @@ class MusicWidget : AppWidgetProvider() {
             libOpen = action == LIB_OPEN
             Spotify.init(ctx)
             updateAll(ctx)
-            val pending = goAsync()
+            // Android hands this widget's taps over one at a time: never keep this one busy while the library
+            // and its covers load, or the ✕ (and every other tap) would wait behind it
             Spotify.scope.launch {
                 if (action == LIB_PLAY) {
                     val uri = intent.getStringExtra("uri").orEmpty()
-                    (if (uri.isBlank()) Spotify.playLiked() else Spotify.playContext(uri)).join()
+                    if (uri.isBlank()) Spotify.playLiked() else Spotify.playContext(uri)
                 } else if (action == LIB_OPEN) {
                     libLoading = true
                     updateAll(ctx)  // the saved library shows at once
@@ -192,7 +193,6 @@ class MusicWidget : AppWidgetProvider() {
                     libLoading = false
                     if (libOpen) updateAll(ctx)
                 }
-                pending.finish()
             }
             return
         }
