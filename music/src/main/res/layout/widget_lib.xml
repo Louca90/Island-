@@ -10,20 +10,42 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:paddingStart="12dp" android:paddingEnd="8dp" android:paddingTop="8dp"
         android:orientation="vertical">
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
-            <ImageView android:id="@+id/w_libicon" android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_w_library" android:contentDescription="Bibliothèque" />
+        <!-- header: same padding as the player (14dp), the ✕ pill matches the library pill, big tap area -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="14dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <ImageView android:id="@+id/w_libicon" android:layout_width="16dp" android:layout_height="16dp"
+                android:src="@drawable/ic_w_library" android:contentDescription="@null" />
             <TextView android:id="@+id/w_libtitle" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
                 android:layout_marginStart="8dp" android:text="Bibliothèque" android:textSize="15sp" android:textStyle="bold" android:textColor="#FFFFFFFF" />
-            <ImageView android:id="@+id/w_libclose" android:layout_width="40dp" android:layout_height="40dp" android:padding="10dp"
-                android:src="@drawable/ic_w_close" android:contentDescription="Fermer" />
+            <FrameLayout android:id="@+id/w_libclose" android:layout_width="44dp" android:layout_height="44dp" android:contentDescription="Fermer">
+                <ImageView android:id="@+id/w_libcloseimg" android:layout_width="24dp" android:layout_height="24dp" android:layout_gravity="center"
+                    android:padding="6dp" android:background="@drawable/wbg" android:backgroundTint="#22FFFFFF" android:clipToOutline="true"
+                    android:src="@drawable/ic_w_close" android:contentDescription="@null" />
+            </FrameLayout>
         </LinearLayout>
-        <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-            <ListView android:id="@+id/w_liblist" android:layout_width="match_parent" android:layout_height="match_parent"
-                android:divider="@null" android:dividerHeight="0dp" android:scrollbars="none" android:listSelector="@android:color/transparent" />
-            <TextView android:id="@+id/w_libempty" android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center"
-                android:padding="12dp" android:textSize="13sp" android:textColor="#99FFFFFF" android:visibility="gone" />
-        </FrameLayout>
+        <!-- the list: rows slide in, and the top and bottom fade out instead of being cut -->
+        <ListView
+            android:id="@+id/w_liblist"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="8dp"
+            android:clipToPadding="false"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:scrollbars="none"
+            android:requiresFadingEdge="vertical"
+            android:fadingEdgeLength="22dp"
+            android:layoutAnimation="@anim/w_list_in"
+            android:listSelector="@android:color/transparent" />
     </LinearLayout>
 </FrameLayout>

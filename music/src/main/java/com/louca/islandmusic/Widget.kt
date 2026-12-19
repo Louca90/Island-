@@ -180,11 +180,16 @@ class MusicWidget : AppWidgetProvider() {
                     val uri = intent.getStringExtra("uri").orEmpty()
                     (if (uri.isBlank()) Spotify.playLiked() else Spotify.playContext(uri)).join()
                 } else if (action == LIB_OPEN) {
-                    runCatching { Spotify.refreshLibrary() }
-                    updateAll(ctx)
-                    // the covers, then once more with them
-                    (Spotify.playlists.value.take(40).map { it.image } + Spotify.albums.value.take(15).map { it.image })
-                        .filterNotNull().forEach { runCatching { Covers.load(it) } }
+                    libLoading = true
+                    updateAll(ctx)  // the saved library shows at once
+                    // fetch the covers of what we already have, side by side
+                    fun covers() = (Spotify.playlists.value.take(40).map { it.image } + Spotify.albums.value.take(15).map { it.image })
+                        .filterNotNull().filter { Covers.cached(it) == null }
+                        .map { url -> Spotify.scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { Covers.load(url) } } }
+                    covers()
+                    runCatching { Spotify.refreshLibrary { if (libOpen) updateAll(ctx) } }  // each page shows as it arrives
+                    covers().forEach { it.join() }
+                    libLoading = false
                     if (libOpen) updateAll(ctx)
                 }
                 pending.finish()
@@ -253,6 +258,7 @@ class MusicWidget : AppWidgetProvider() {
         const val LIB_PLAY = "com.louca.islandmusic.W_LIB_PLAY"
         /** The widget shows the library page instead of the player. */
         @Volatile var libOpen = false
+        @Volatile var libLoading = false
         private val LINE_IDS = intArrayOf(R.id.w_l0, R.id.w_l1, R.id.w_l2, R.id.w_l3, R.id.w_l4, R.id.w_l5, R.id.w_l6, R.id.w_l7, R.id.w_l8)
         private val SEEK_IDS = intArrayOf(R.id.w_seek0, R.id.w_seek1, R.id.w_seek2, R.id.w_seek3, R.id.w_seek4,
             R.id.w_seek5, R.id.w_seek6, R.id.w_seek7, R.id.w_seek8, R.id.w_seek9)
@@ -450,16 +456,11 @@ class MusicWidget : AppWidgetProvider() {
             v.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(s.bgWithAlpha))
             v.setViewOutlinePreferredRadius(R.id.w_root, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
             v.setTextColor(R.id.w_libtitle, s.fg)
-            v.setInt(R.id.w_libicon, "setColorFilter", s.fg); v.setInt(R.id.w_libclose, "setColorFilter", s.fg)
+            v.setInt(R.id.w_libicon, "setColorFilter", s.fg); v.setInt(R.id.w_libcloseimg, "setColorFilter", s.fg)
             v.setOnClickPendingIntent(R.id.w_libclose, PendingIntent.getBroadcast(ctx, 61, Intent(ctx, MusicWidget::class.java).setAction(LIB_CLOSE),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            v.setColorStateList(R.id.w_libcloseimg, "setBackgroundTintList", ColorStateList.valueOf((s.fg and 0x00FFFFFF) or (0x1F shl 24)))
             val lists = Spotify.playlists.value
-            if (!Spotify.signedIn.value || (lists.isEmpty() && Spotify.likedCount.value == 0)) {
-                v.setViewVisibility(R.id.w_libempty, android.view.View.VISIBLE)
-                v.setTextViewText(R.id.w_libempty, if (Spotify.signedIn.value) "Chargement…" else "Connecte Spotify dans l'app")
-                v.setTextColor(R.id.w_libempty, (s.fg and 0x00FFFFFF) or (0x99 shl 24))
-                return v
-            }
             v.setPendingIntentTemplate(R.id.w_liblist, PendingIntent.getBroadcast(ctx, 62, Intent(ctx, MusicWidget::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE))
             val dim = (s.fg and 0x00FFFFFF) or (0x99 shl 24)
@@ -471,12 +472,21 @@ class MusicWidget : AppWidgetProvider() {
                 setViewOutlinePreferredRadius(R.id.w_licover, 8f, TypedValue.COMPLEX_UNIT_DIP)
                 setOnClickFillInIntent(R.id.w_li, Intent().setAction(LIB_PLAY).putExtra("uri", uri))
             }
-            val b = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(1)
-            b.addItem(0, row("Titres likés", "Playlist · ${Spotify.likedCount.value} titres", liked(), ""))
+            val b = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(2)
+            if (!Spotify.signedIn.value) {
+                b.addItem(0, row("Connecte Spotify", "dans l'app Island Music", liked(), ""))
+                v.setRemoteAdapter(R.id.w_liblist, b.build()); return v
+            }
+            val n = Spotify.likedCount.value
+            b.addItem(0, row("Titres likés", if (n > 0) "Playlist · $n titres" else "Playlist", liked(), ""))
             lists.take(40).forEachIndexed { i, p ->
                 b.addItem(i + 1L, row(p.name, "Playlist · ${p.owner}", thumb(p.image), p.uri))
             }
             Spotify.albums.value.take(15).forEachIndexed { i, a -> b.addItem(1000L + i, row(a.name, "Album · ${a.artist}", thumb(a.image), a.uri)) }
+            // still loading: a spinning circle as the last row, what's there can already be played
+            if (libLoading) b.addItem(9999L, RemoteViews(ctx.packageName, R.layout.widget_lib_loading).apply {
+                setColorStateList(R.id.w_spin, "setIndeterminateTintList", ColorStateList.valueOf((s.fg and 0x00FFFFFF) or (0xCC shl 24)))
+            })
             v.setRemoteAdapter(R.id.w_liblist, b.build())
             return v
         }
@@ -512,7 +522,7 @@ class MusicWidget : AppWidgetProvider() {
             val src = lastCover ?: return null
             val small = Bitmap.createScaledBitmap(src, 24, 24, true).copy(Bitmap.Config.ARGB_8888, true)
             repeat(3) { BlurBackground.boxBlur(small, 3) }
-            android.graphics.Canvas(small).drawColor((s.bg and 0x00FFFFFF) or (0x66 shl 24))
+            android.graphics.Canvas(small).drawColor((s.bg and 0x00FFFFFF) or (0xC4 shl 24))  // mostly the widget's colour, the cover only a hint
             return Bitmap.createScaledBitmap(small, 160, 160, true)
         }
 
@@ -677,7 +687,9 @@ class MusicWidget : AppWidgetProvider() {
                 ctx, code, Intent(ctx, MusicWidget::class.java).setAction(action),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            v.setInt(R.id.w_lib, "setColorFilter", fg)
+            val pill = ColorStateList.valueOf((fg and 0x00FFFFFF) or (0x1F shl 24))
+            v.setColorStateList(R.id.w_libimg, "setBackgroundTintList", pill)
+            v.setInt(R.id.w_libimg, "setColorFilter", (fg and 0x00FFFFFF) or (0xD0 shl 24))
             if (list) {
                 v.setOnClickFillInIntent(R.id.w_lib, Intent().setAction(LIB_OPEN))
                 // inside the scrolling pages: the same actions, through the list's template

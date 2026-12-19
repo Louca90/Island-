@@ -107,6 +107,7 @@ object Spotify {
         signedIn.value = !prefs.getString("refresh", null).isNullOrBlank()
         bassOn.value = prefs.getBoolean("bass", true)
         lyricsOn.value = prefs.getBoolean("lyrics", true)
+        loadLibrary()
         needsReconnect.value = signedIn.value && !hasScopes(prefs.getString("granted", "") ?: "")
         AudioStateHolder.am = app.getSystemService(android.media.AudioManager::class.java)
     }
@@ -355,7 +356,8 @@ object Spotify {
     val likedCount = MutableStateFlow(0)
     private var meId = ""
 
-    suspend fun refreshLibrary() {
+    /** Reads the library; [progress] runs each time a part of it arrives (the widget shows it at once). */
+    suspend fun refreshLibrary(progress: () -> Unit = {}) {
         if (meId.isBlank()) call("GET", "/me")?.takeIf { it.code == 200 }?.let { meId = JSONObject(it.body).optString("id") }
         // every page of playlists: the ones you made, follow, or that are shared with you
         val out = ArrayList<Playlist>()
@@ -374,8 +376,10 @@ object Spotify {
                 ))
             }
             path = j.optString("next").takeIf { it.startsWith("https://api.spotify.com/v1") }?.removePrefix("https://api.spotify.com/v1")
+            if (out.size > playlists.value.size || path == null) { playlists.value = out.toList(); progress() }
         }
         if (out.isNotEmpty() || playlists.value.isEmpty()) playlists.value = out
+        saveLibrary()
         call("GET", "/me/albums?limit=50")?.takeIf { it.code == 200 }?.let { r ->
             val a = JSONObject(r.body).optJSONArray("items") ?: JSONArray()
             albums.value = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optJSONObject("album") }.map { al ->
@@ -389,13 +393,41 @@ object Spotify {
             val a = j.optJSONArray("items") ?: JSONArray()
             likedTracks.value = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optJSONObject("track")?.let(::parseTrack) }
         }
+        saveLibrary(); progress()
+    }
+
+    /** The library is kept between launches, so it shows instantly next time while it refreshes. */
+    private fun saveLibrary() {
+        val pl = JSONArray(); playlists.value.forEach { pl.put(JSONObject().put("u", it.uri).put("n", it.name).put("o", it.owner).put("i", it.image ?: "").put("c", it.count)) }
+        val al = JSONArray(); albums.value.forEach { al.put(JSONObject().put("u", it.uri).put("n", it.name).put("a", it.artist).put("i", it.image ?: "")) }
+        prefs.edit().putString("lib", JSONObject().put("p", pl).put("a", al).put("liked", likedCount.value).toString()).apply()
+    }
+
+    private fun loadLibrary() = runCatching {
+        val j = JSONObject(prefs.getString("lib", null) ?: return@runCatching)
+        val pl = j.optJSONArray("p") ?: JSONArray(); val al = j.optJSONArray("a") ?: JSONArray()
+        playlists.value = (0 until pl.length()).map { pl.getJSONObject(it) }.map { Playlist(it.optString("u"), it.optString("n"), it.optString("o"), it.optString("i").ifBlank { null }, it.optInt("c")) }
+        albums.value = (0 until al.length()).map { al.getJSONObject(it) }.map { Album(it.optString("u"), it.optString("n"), it.optString("a"), it.optString("i").ifBlank { null }) }
+        likedCount.value = j.optInt("liked")
     }
 
     /** Plays a playlist (or album) on the device that's playing, or the first one available. */
+    /** Is this Spotify device this phone? (Spotify names it after the phone's model or its name.) */
+    fun isMe(d: Device?): Boolean = d != null && listOf(android.os.Build.MODEL, android.provider.Settings.Global.getString(app.contentResolver, "device_name") ?: "")
+        .any { it.isNotBlank() && d.name.equals(it, ignoreCase = true) }
+
+    /** The music plays on another device (a PC, a speaker…), not through this phone. */
+    fun playingElsewhere(): Boolean {
+        val local = MediaWatcher.spotify
+        if (local?.playbackInfo?.playbackType == android.media.session.MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL &&
+            local.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) return false
+        val pb = playback.value ?: return false
+        return pb.playing && pb.device != null && !isMe(pb.device)
+    }
+
     /** The music now plays on [d]: the widget shows which (this phone, another phone, a PC, a speaker). */
     private fun announceDevice(d: Device) {
-        val me = listOf(android.os.Build.MODEL, android.provider.Settings.Global.getString(app.contentResolver, "device_name") ?: "")
-            .any { it.isNotBlank() && d.name.equals(it, ignoreCase = true) }
+        val me = isMe(d)
         if (me) MusicWidget.announce(app, "phone", "Retour sur", "Ce téléphone")
         else MusicWidget.announce(app, DeviceKind.ofSpotify(d.type), "Lecture sur", d.name)
     }

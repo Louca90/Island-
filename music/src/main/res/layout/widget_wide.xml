@@ -36,27 +36,48 @@
             android:orientation="vertical">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
                 <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
-                <TextView
-                android:id="@+id/w_device"
+            <!-- the device playing and the library button: two pills of the same height and colour, side by side;
+                 the library's tap area is much bigger than its pill -->
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:maxWidth="96dp"
-                android:singleLine="true"
-                android:ellipsize="end"
-                android:background="@drawable/wbg"
-                android:backgroundTint="#22FFFFFF"
-                android:paddingStart="8dp" android:paddingEnd="8dp" android:paddingTop="3dp" android:paddingBottom="3dp"
-                android:textSize="10sp"
-                android:textStyle="bold"
-                android:textColor="#CCFFFFFF" />
-                <ImageView
+                android:layout_marginStart="12dp"
+                android:layout_marginTop="-8dp"
+                android:layout_marginEnd="-8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView
+                    android:id="@+id/w_device"
+                    android:layout_width="wrap_content"
+                    android:layout_height="24dp"
+                    android:maxWidth="84dp"
+                    android:gravity="center"
+                    android:singleLine="true"
+                    android:ellipsize="end"
+                    android:background="@drawable/wbg"
+                    android:backgroundTint="#22FFFFFF"
+                    android:paddingStart="9dp" android:paddingEnd="9dp"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:textColor="#CCFFFFFF" />
+                <FrameLayout
                     android:id="@+id/w_lib"
-                    android:layout_width="34dp"
-                    android:layout_height="34dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="7dp"
-                    android:src="@drawable/ic_w_library"
-                    android:contentDescription="Bibliothèque" />
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:contentDescription="Bibliothèque">
+                    <ImageView
+                        android:id="@+id/w_libimg"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:layout_gravity="center"
+                        android:padding="6dp"
+                        android:background="@drawable/wbg"
+                        android:backgroundTint="#22FFFFFF"
+                        android:clipToOutline="true"
+                        android:src="@drawable/ic_w_library"
+                        android:contentDescription="@null" />
+                </FrameLayout>
+            </LinearLayout>
             </LinearLayout>
             <FrameLayout android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1" />
         <TextView
@@ -157,7 +178,7 @@
         android:visibility="gone">
         <!-- the player, blurred, behind the animation (a picture made by the app) -->
         <ImageView android:id="@+id/w_ovblur" android:layout_width="match_parent" android:layout_height="match_parent"
-            android:scaleType="centerCrop" android:alpha="0.55" android:contentDescription="@null" />
+            android:scaleType="centerCrop" android:alpha="0.7" android:contentDescription="@null" />
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="match_parent"
@@ -165,13 +186,15 @@
             android:orientation="vertical">
             <CheckBox
                 android:id="@+id/w_dev"
-                android:layout_width="100dp"
-                android:layout_height="100dp"
+                android:layout_width="116dp"
+                android:layout_height="116dp"
+                android:layout_marginTop="-8dp"
+                android:layout_marginBottom="-10dp"
                 android:button="@null"
                 android:clickable="false"
                 android:background="@drawable/dev_empty"
                 android:contentDescription="Appareil" />
-            <TextView android:id="@+id/w_devsmall" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            <TextView android:id="@+id/w_devsmall" android:layout_width="wrap_content" android:layout_height="wrap_content" android:maxWidth="260dp" android:singleLine="true" android:ellipsize="end" android:paddingStart="10dp" android:paddingEnd="10dp"
                 android:layout_marginTop="2dp" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.1"
                 android:textAllCaps="true" android:textColor="#99FFFFFF" />
             <TextView android:id="@+id/w_devname" android:layout_width="wrap_content" android:layout_height="wrap_content"

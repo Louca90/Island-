@@ -102,13 +102,17 @@ class MediaWatcher : NotificationListenerService() {
             if (!outputsReady) return  // the first call lists what's already there
             val d = added.firstOrNull { it.isSink && it.type in kinds } ?: return
             val name = d.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Écouteurs"
-            MusicWidget.announce(applicationContext, DeviceKind.ofOutput(name, d.type), "Connecté", name)
+            // while the music plays on the PC, say so: the earbuds are connected, the music stays where it is
+            val elsewhere = Spotify.playingElsewhere()
+            MusicWidget.announce(applicationContext, DeviceKind.ofOutput(name, d.type),
+                if (elsewhere) "Connecté · musique sur ${Spotify.playback.value?.device?.name ?: "un autre appareil"}" else "Connecté", name)
         }
         override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) {
             if (removed.none { it.isSink && it.type in kinds }) return
             val am = getSystemService(android.media.AudioManager::class.java)
             val still = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any { it.type in kinds }
-            if (!still) MusicWidget.announce(applicationContext, "phone", "Retour sur", "Ce téléphone")
+            // the sound only "comes back to the phone" if the music actually plays here, not on the PC
+            if (!still && !Spotify.playingElsewhere()) MusicWidget.announce(applicationContext, "phone", "Retour sur", "Ce téléphone")
         }
     }
 
