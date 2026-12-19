@@ -3780,11 +3780,16 @@ private fun StillBackdrop(modifier: Modifier) {
 private fun LibraryButton() {
     Tap(40.dp, "Bibliothèque", { AppUi.library.value = true }) {
         Box(Modifier.size(36.dp).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.size(19.dp)) {
-                val w = size.width; val sw = w * .13f
-                drawLine(Color.White, Offset(w * .16f, w * .12f), Offset(w * .16f, w * .9f), sw, StrokeCap.Round)
-                drawLine(Color.White, Offset(w * .42f, w * .12f), Offset(w * .42f, w * .9f), sw, StrokeCap.Round)
-                drawLine(Color.White, Offset(w * .62f, w * .18f), Offset(w * .9f, w * .88f), sw, StrokeCap.Round)
+            // two books standing and one leaning on them, filled, on a shelf line: Spotify's library, drawn cleanly
+            Canvas(Modifier.size(20.dp)) {
+                val w = size.width
+                val r = androidx.compose.ui.geometry.CornerRadius(w * .05f)
+                drawRoundRect(Color.White, Offset(w * .08f, w * .12f), androidx.compose.ui.geometry.Size(w * .17f, w * .74f), r)
+                drawRoundRect(Color.White, Offset(w * .33f, w * .2f), androidx.compose.ui.geometry.Size(w * .17f, w * .66f), r)
+                rotate(-24f, Offset(w * .74f, w * .86f)) {
+                    drawRoundRect(Color.White, Offset(w * .655f, w * .12f), androidx.compose.ui.geometry.Size(w * .17f, w * .74f), r)
+                }
+                drawRoundRect(Color.White, Offset(w * .02f, w * .9f), androidx.compose.ui.geometry.Size(w * .96f, w * .08f), r)
             }
         }
     }

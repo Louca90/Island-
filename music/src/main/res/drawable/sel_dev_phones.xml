@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- checking the widget's device box plays the animation once (same trick as play/pause) -->
+<animated-selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/dv_phones_on" android:state_checked="true" android:drawable="@drawable/dev_empty" />
+    <item android:id="@+id/dv_phones_off" android:drawable="@drawable/dev_empty" />
+    <transition android:fromId="@id/dv_phones_off" android:toId="@id/dv_phones_on" android:drawable="@drawable/avd_dev_phones" />
+</animated-selector>

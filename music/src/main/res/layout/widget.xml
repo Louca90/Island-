@@ -135,4 +135,34 @@
             </FrameLayout>
         </LinearLayout>
     </LinearLayout>
+    <!-- when the sound moves to another device: its animated icon and name, over the widget for a few seconds -->
+    <FrameLayout
+        android:id="@+id/w_ov"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/wbg"
+        android:backgroundTint="#FF0E0F12"
+        android:clipToOutline="true"
+        android:visibility="gone">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:orientation="vertical">
+            <CheckBox
+                android:id="@+id/w_dev"
+                android:layout_width="100dp"
+                android:layout_height="100dp"
+                android:button="@null"
+                android:clickable="false"
+                android:background="@drawable/dev_empty"
+                android:contentDescription="Appareil" />
+            <TextView android:id="@+id/w_devsmall" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.1"
+                android:textAllCaps="true" android:textColor="#99FFFFFF" />
+            <TextView android:id="@+id/w_devname" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:maxWidth="260dp" android:singleLine="true" android:ellipsize="end"
+                android:textSize="16sp" android:textStyle="bold" android:textColor="#FFFFFFFF" />
+        </LinearLayout>
+    </FrameLayout>
 </FrameLayout>

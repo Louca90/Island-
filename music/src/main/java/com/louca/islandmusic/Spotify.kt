@@ -276,6 +276,7 @@ object Spotify {
                 if (!holdingVolume() || pb.device?.volume == old?.device?.volume) playback.value = pb
                 else playback.value = pb.copy(device = pb.device?.copy(volume = old?.device?.volume))
                 problem.value = Problem.NONE
+                if (old?.device != null && pb.device != null && old.device.id != pb.device.id) announceDevice(pb.device)
                 if (old?.track?.id != pb.track?.id || old?.playing != pb.playing || old?.device?.id != pb.device?.id) MusicWidget.updateAll(app)
                 if (old?.track?.id != pb.track?.id) { wantSeek = null; refreshQueue(); refreshLiked() }
             }
@@ -391,6 +392,14 @@ object Spotify {
     }
 
     /** Plays a playlist (or album) on the device that's playing, or the first one available. */
+    /** The music now plays on [d]: the widget shows which (this phone, another phone, a PC, a speaker). */
+    private fun announceDevice(d: Device) {
+        val me = listOf(android.os.Build.MODEL, android.provider.Settings.Global.getString(app.contentResolver, "device_name") ?: "")
+            .any { it.isNotBlank() && d.name.equals(it, ignoreCase = true) }
+        if (me) MusicWidget.announce(app, "phone", "Retour sur", "Ce téléphone")
+        else MusicWidget.announce(app, DeviceKind.ofSpotify(d.type), "Lecture sur", d.name)
+    }
+
     fun playContext(uri: String) = scope.launch {
         call("PUT", "/me/player/play" + deviceParam(), JSONObject().put("context_uri", uri).toString()); after(600)
     }

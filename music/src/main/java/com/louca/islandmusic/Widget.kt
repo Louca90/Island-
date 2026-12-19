@@ -385,14 +385,64 @@ class MusicWidget : AppWidgetProvider() {
             if (ly?.synced != null) {
                 // two pages: the player, and below it the synced lyrics (scroll down in the widget)
                 ids.forEach { id -> mgr.updateAppWidget(id, listViews(ctx, mgr, id, s, n!!, blurBmp, cover, ly.synced)) }
+                devAnim?.applied = true
                 return
             }
             lyricNext = 0L
             // one look for a square widget, another (cover on the left, times shown) once it's wide
             val square = fill(ctx, RemoteViews(ctx.packageName, R.layout.widget), s, n, blurBmp, cover)
             val wide = fill(ctx, RemoteViews(ctx.packageName, R.layout.widget_wide), s, n, blurBmp, cover)
+            dev(square, s); dev(wide, s)
             val v = RemoteViews(mapOf(android.util.SizeF(100f, 100f) to square, android.util.SizeF(230f, 100f) to wide))
             mgr.updateAppWidget(ids, v)
+            devAnim?.applied = true
+        }
+
+        // ---- "the sound moved": the device's animation over the widget for ~5 s
+
+        class DevAnim(val kind: String, val small: String, val name: String, val start: Long, @Volatile var applied: Boolean = false)
+        @Volatile var devAnim: DevAnim? = null
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
+        private var lastAnnounce = ""
+
+        private val DEV_RES = mapOf("buds" to R.drawable.sel_dev_buds, "phones" to R.drawable.sel_dev_phones, "speaker" to R.drawable.sel_dev_speaker,
+            "phone" to R.drawable.sel_dev_phone, "phone2" to R.drawable.sel_dev_phone2, "laptop" to R.drawable.sel_dev_laptop)
+        /** When the name shows, once the icon has done its part. */
+        private val TEXT_AT = mapOf("buds" to 2900L, "phones" to 1500L, "speaker" to 1600L, "phone" to 1500L, "phone2" to 3100L, "laptop" to 1900L)
+
+        /** Plays [kind]'s animation in the widget with [small] / [name] under it (from Bluetooth or Spotify Connect). */
+        fun announce(ctx: Context, kind: String, small: String, name: String) {
+            val key = "$kind|$name"
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (key == lastAnnounce && devAnim != null) return
+            lastAnnounce = key
+            val a = DevAnim(kind, small, name, now)
+            devAnim = a
+            val app = ctx.applicationContext
+            updateAll(app)
+            main.postDelayed({ if (devAnim === a) updateAll(app) }, TEXT_AT[kind] ?: 1600L)
+            main.postDelayed({ if (devAnim === a) { devAnim = null; updateAll(app) } }, 5100)
+        }
+
+        private fun dev(v: RemoteViews, s: WidgetStyle) {
+            val a = devAnim
+            if (a == null) {
+                v.setViewVisibility(R.id.w_ov, android.view.View.GONE)
+                v.setCompoundButtonChecked(R.id.w_dev, false)
+                return
+            }
+            v.setViewVisibility(R.id.w_ov, android.view.View.VISIBLE)
+            v.setColorStateList(R.id.w_ov, "setBackgroundTintList", ColorStateList.valueOf((s.bg and 0x00FFFFFF) or (0xF5 shl 24)))
+            v.setViewOutlinePreferredRadius(R.id.w_ov, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+            v.setColorStateList(R.id.w_dev, "setBackgroundTintList", ColorStateList.valueOf(s.fg))
+            // a new animation: put its drawable, then check the box, which plays it once
+            if (!a.applied) { v.setInt(R.id.w_dev, "setBackgroundResource", DEV_RES[a.kind] ?: R.drawable.sel_dev_phone) }
+            v.setCompoundButtonChecked(R.id.w_dev, true)
+            val showText = android.os.SystemClock.elapsedRealtime() - a.start >= (TEXT_AT[a.kind] ?: 1600L) - 50
+            v.setTextViewText(R.id.w_devsmall, a.small); v.setTextViewText(R.id.w_devname, a.name)
+            v.setTextColor(R.id.w_devname, s.fg); v.setTextColor(R.id.w_devsmall, (s.fg and 0x00FFFFFF) or (0x99 shl 24))
+            val vis = if (showText) android.view.View.VISIBLE else android.view.View.INVISIBLE
+            v.setViewVisibility(R.id.w_devsmall, vis); v.setViewVisibility(R.id.w_devname, vis)
         }
 
         // ---- lyrics page
@@ -474,6 +524,7 @@ class MusicWidget : AppWidgetProvider() {
             val items = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(2)
                 .addItem(1, player).addItem(2, lv).build()
             root.setRemoteAdapter(R.id.w_list, items)
+            dev(root, s)
             return root
         }
 
@@ -744,5 +795,28 @@ object ThemeFromImage {
         val bg = android.graphics.Color.HSVToColor(floatArrayOf(wallHsv[0], (wallHsv[1] * .9f + .15f).coerceAtMost(.7f), .16f))
         val accent = android.graphics.Color.HSVToColor(floatArrayOf(iconHsv[0], iconHsv[1].coerceIn(.3f, .7f), iconHsv[2].coerceIn(.7f, .92f)))
         return Proposal(wall, icon, bg, accent)
+    }
+}
+
+
+/** What kind of audio device a name / output type is, for the widget's animation. */
+object DeviceKind {
+    fun ofOutput(name: String, type: Int): String {
+        val n = name.lowercase()
+        return when {
+            type == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER -> "speaker"
+            listOf("speaker", "enceinte", "jbl", "flip", "charge", "boom", "sonos", "soundlink", "marshall", "xboom", "partybox", "soundcore motion", "beosound", "homepod")
+                .any { it in n } -> "speaker"
+            listOf("buds", "pods", "earbud", "ear (", "tws", "elite", "freebuds", "liberty", "pixel buds", "beats fit", "beats studio buds", "ecouteur", "écouteur")
+                .any { it in n } -> "buds"
+            else -> "phones"  // headphones, a headset, wired headphones
+        }
+    }
+
+    /** A Spotify Connect device type → animation (or null for this phone itself). */
+    fun ofSpotify(type: String): String = when (type.lowercase()) {
+        "computer" -> "laptop"
+        "smartphone", "tablet" -> "phone2"
+        else -> "speaker"  // speakers, TVs, cast devices, cars, consoles
     }
 }

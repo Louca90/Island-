@@ -92,9 +92,34 @@ class MediaWatcher : NotificationListenerService() {
         }
     }
 
+    /** Headphones, earbuds or a speaker connecting (or going away) → the widget's device animation. */
+    private var outputsReady = false
+    private val outputs = object : android.media.AudioDeviceCallback() {
+        private val kinds = setOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_USB_HEADSET)
+        override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>) {
+            if (!outputsReady) return  // the first call lists what's already there
+            val d = added.firstOrNull { it.isSink && it.type in kinds } ?: return
+            val name = d.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Écouteurs"
+            MusicWidget.announce(applicationContext, DeviceKind.ofOutput(name, d.type), "Connecté", name)
+        }
+        override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) {
+            if (removed.none { it.isSink && it.type in kinds }) return
+            val am = getSystemService(android.media.AudioManager::class.java)
+            val still = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any { it.type in kinds }
+            if (!still) MusicWidget.announce(applicationContext, "phone", "Retour sur", "Ce téléphone")
+        }
+    }
+
     override fun onListenerConnected() {
         val m = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
         msm = m
+        runCatching {
+            outputsReady = false
+            getSystemService(android.media.AudioManager::class.java).registerAudioDeviceCallback(outputs, main)
+            main.postDelayed({ outputsReady = true }, 1500)
+        }
         runCatching {
             registerReceiver(screen, android.content.IntentFilter().apply {
                 addAction(android.content.Intent.ACTION_SCREEN_ON); addAction(android.content.Intent.ACTION_SCREEN_OFF)
@@ -110,6 +135,7 @@ class MediaWatcher : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        runCatching { getSystemService(android.media.AudioManager::class.java).unregisterAudioDeviceCallback(outputs) }
         runCatching { unregisterReceiver(screen) }
         main.removeCallbacks(poll)
         runCatching { msm?.removeOnActiveSessionsChangedListener(sessions) }
