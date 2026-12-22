@@ -158,13 +158,14 @@ class MusicWidget : AppWidgetProvider() {
 
     override fun onReceive(ctx: Context, intent: Intent) {
         val action = intent.action
+        if (action == PLAY || action == PREV || action == NEXT) quietUntil = android.os.SystemClock.uptimeMillis() + 380
         if (action == TICK) {
             Spotify.init(ctx)
             val pending = goAsync()
             Spotify.scope.launch {
                 if (MediaWatcher.spotify == null && (Spotify.playback.value == null || ticks % 10 == 0)) runCatching { Spotify.refresh() }
                 ticks++
-                if (ticks % 200 == 0) runCatching { Updater.check(ctx) }
+                if (ticks % 100 == 0) runCatching { Updater.check(ctx) }
                 updateAll(ctx)
                 pending.finish()
             }
@@ -286,7 +287,13 @@ class MusicWidget : AppWidgetProvider() {
             val pi = PendingIntent.getBroadcast(ctx, 30, Intent(ctx, MusicWidget::class.java).setAction(TICK),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             if (!playing || !hasWidgets) { am.cancel(pi); return }
-            val wait = lyricNext.takeIf { it in 1..2999 } ?: 3000L
+            // with the lyrics each line redraws the widget (bar included) already; the alarm is only a safety net,
+            // or the timer itself when nothing keeps the app awake (no access to Spotify's session)
+            val lines = ly?.lines?.takeIf { Spotify.lyricsOn.value }
+            val np = if (lines != null) np() else null
+            val wait = if (lines == null || np == null) 3000L else if (MediaWatcher.spotify != null) 7000L else {
+                val p = lyricPos(np); ((lines.firstOrNull { it.first > p }?.first ?: (p + 7000)) - p).coerceIn(400, 7000)
+            }
             val at = android.os.SystemClock.elapsedRealtime() + wait
             if (am.canScheduleExactAlarms()) am.setExact(android.app.AlarmManager.ELAPSED_REALTIME, at, pi)
             else am.set(android.app.AlarmManager.ELAPSED_REALTIME, at, pi)
@@ -301,6 +308,7 @@ class MusicWidget : AppWidgetProvider() {
             val mgr = AppWidgetManager.getInstance(ctx)
             val ids = mgr.getAppWidgetIds(ComponentName(ctx, MusicWidget::class.java))
             val n = np()
+            runCatching { History.observe(ctx, n) }
             if (ids.isEmpty()) { schedule(ctx, false, false); return }
             if (WidgetPrefs.style.value == WidgetStyle()) WidgetPrefs.load(ctx)
             // the phone's session has the cover right away; when it doesn't (yet), the Web API's for the same song
@@ -337,7 +345,7 @@ class MusicWidget : AppWidgetProvider() {
                 }
             }
             push(ctx, mgr, ids)
-            schedule(ctx, n?.playing == true, true)  // after drawing: it knows when the next lyric line comes
+            schedule(ctx, n?.playing == true, true)
         }
 
         /** A cover from a web address (Spotify's image server) or from the phone (content://…). */
@@ -414,14 +422,22 @@ class MusicWidget : AppWidgetProvider() {
                 else -> lastCover!!
             }
             if (libOpen) { ids.forEach { id -> mgr.updateAppWidget(id, libViews(ctx, s)) }; return }
-            val ly = if (Spotify.lyricsOn.value && n != null) lyricsFor(ctx, mgr, ids, n) else null
-            if (ly?.synced != null) {
-                // two pages: the player, and below it the synced lyrics (scroll down in the widget)
-                ids.forEach { id -> mgr.updateAppWidget(id, listViews(ctx, mgr, id, s, n!!, blurBmp, cover, ly.synced)) }
+            val lines = if (Spotify.lyricsOn.value && n != null) lyricsFor(ctx, n) else null
+            if (lines != null && n != null) {
+                val quiet = quietUntil - android.os.SystemClock.uptimeMillis()
+                if (quiet > 0) {
+                    main.removeCallbacksAndMessages(LYRIC)
+                    val app = ctx.applicationContext
+                    main.postAtTime({ updateAll(app) }, LYRIC, quietUntil + 5)
+                    return
+                }
+                // two pages, one swipe apart: the player, and the synced lyrics
+                ids.forEach { id -> mgr.updateAppWidget(id, pagesViews(ctx, mgr, id, s, n, blurBmp, cover, lines)) }
                 devAnim?.applied = true
+                followLyrics(ctx, n, lines)
                 return
             }
-            lyricNext = 0L
+            main.removeCallbacksAndMessages(LYRIC)
             // one look for a square widget, another (cover on the left, times shown) once it's wide
             val square = fill(ctx, RemoteViews(ctx.packageName, R.layout.widget), s, n, blurBmp, cover)
             val wide = fill(ctx, RemoteViews(ctx.packageName, R.layout.widget_wide), s, n, blurBmp, cover)
@@ -430,6 +446,9 @@ class MusicWidget : AppWidgetProvider() {
             mgr.updateAppWidget(ids, v)
             devAnim?.applied = true
         }
+
+        /** Until then the pages aren't redrawn: the tapped button plays its animation first. */
+        @Volatile private var quietUntil = 0L
 
         // ---- library page
 
@@ -551,27 +570,63 @@ class MusicWidget : AppWidgetProvider() {
 
         // ---- lyrics page
 
-        private var lyKey: String? = null
-        private var lyVal: Lyrics? = null
-        private var lyLoading: String? = null
-        /** ms until the next lyric line, so the widget is redrawn right when it changes (0 = no lyrics). */
-        @Volatile var lyricNext = 0L
+        private class SongLyrics(val key: String, val lines: List<Pair<Long, String>>?, val retryAt: Long = 0L)
+        @Volatile private var ly: SongLyrics? = null
+        @Volatile private var lyLoading: String? = null
+        private val LYRIC = Any()
 
-        /** The song's lyrics if already found; otherwise starts looking and redraws when found. */
-        private fun lyricsFor(ctx: Context, mgr: AppWidgetManager, ids: IntArray, n: NowPlaying): Lyrics? {
-            val key = n.title + "|" + n.artist
-            if (key == lyKey) return lyVal
+        private fun songKey(title: String, artist: String) = "$title|${artist.substringBefore(',')}"
+
+        /**
+         * The song's synced lines, or null when it has none: no lyrics, or lyrics without timings, means no
+         * lyrics page at all. While a new song's are being looked up, the page stays (empty) if it was there,
+         * so the widget doesn't jump back and forth between songs.
+         */
+        private fun lyricsFor(ctx: Context, n: NowPlaying): List<Pair<Long, String>>? {
+            val key = songKey(n.title, n.artist)
+            val have = ly
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (have?.key == key && (have.retryAt == 0L || now < have.retryAt)) return have.lines
             if (lyLoading != key) {
                 lyLoading = key
                 val web = Spotify.playback.value?.track?.takeIf { it.name == n.title }
                 val t = web ?: Track("w:$key", "", n.title, n.artist.split(", ").filter { it.isNotBlank() }, "", null, null, n.dur)
+                val app = ctx.applicationContext
                 Spotify.scope.launch {
-                    val r = runCatching { LyricsFinder.find(t) }.getOrNull()
-                    if (lyLoading == key) { lyKey = key; lyVal = r; push(ctx, mgr, ids) }
+                    val r = runCatching { LyricsFinder.lookupOrThrow(t) }
+                    if (lyLoading != key) return@launch  // another song since
+                    // no network: not "no lyrics", try again a bit later
+                    ly = SongLyrics(key, r.getOrNull()?.synced, if (r.isFailure) android.os.SystemClock.elapsedRealtime() + 20_000 else 0L)
+                    lyLoading = null
+                    updateAll(app)
+                    // the next song's, ahead of time: its lines are there from its first second
+                    Spotify.queue.value.firstOrNull { it.name != n.title }?.let { runCatching { LyricsFinder.lookupOrThrow(it) } }
                 }
             }
-            return null
+            return if (have?.lines != null && have.key != key) emptyList() else null
         }
+
+        /** The line being sung at [pos] (-1 before the first one). */
+        internal fun lineAt(lines: List<Pair<Long, String>>, pos: Long): Int = lines.indexOfLast { it.first <= pos }
+
+        /** Drawing takes the home screen a moment: a line is sent that much before it's sung. */
+        private const val DRAW_MS = 130L
+
+        /**
+         * Redraws exactly when the next line starts. The app keeps running (it listens to Spotify's session), so a
+         * plain timer is right to the millisecond, where an alarm can come seconds late. Nothing while the screen is off.
+         */
+        private fun followLyrics(ctx: Context, n: NowPlaying, lines: List<Pair<Long, String>>) {
+            main.removeCallbacksAndMessages(LYRIC)
+            if (!n.playing || lines.isEmpty()) return
+            if (ctx.getSystemService(android.os.PowerManager::class.java)?.isInteractive != true) return
+            val pos = lyricPos(n)
+            val next = lines.firstOrNull { it.first > pos }?.first ?: return
+            val app = ctx.applicationContext
+            main.postAtTime({ updateAll(app) }, LYRIC, android.os.SystemClock.uptimeMillis() + ((next - pos) / n.speed).toLong().coerceAtLeast(30) + 5)
+        }
+
+        private fun lyricPos(n: NowPlaying): Long = n.position() + (if (n.playing) DRAW_MS else 0L) + Spotify.lyricsShift.value
 
         private fun sizeDp(mgr: AppWidgetManager, id: Int, ctx: Context): Pair<Int, Int> {
             val o = mgr.getAppWidgetOptions(id)
@@ -581,35 +636,36 @@ class MusicWidget : AppWidgetProvider() {
             return w to h
         }
 
-        private fun listViews(ctx: Context, mgr: AppWidgetManager, id: Int, s: WidgetStyle, n: NowPlaying, blurBmp: Bitmap?, cover: Bitmap,
-                              lines: List<Pair<Long, String>>): RemoteViews {
+        internal fun pagesViews(ctx: Context, mgr: AppWidgetManager, id: Int, s: WidgetStyle, n: NowPlaying, blurBmp: Bitmap?, cover: Bitmap,
+                                lines: List<Pair<Long, String>>): RemoteViews {
             val (wdp, hdp) = sizeDp(mgr, id, ctx)
             val root = RemoteViews(ctx.packageName, R.layout.widget_list)
-            val live = s.blur && IslandWallpaper.active(ctx)
-            val tint = (s.bg and 0x00FFFFFF) or ((s.opacity * 255 / 100 * 55 / 100) shl 24)
-            root.setColorStateList(R.id.w_root, "setBackgroundTintList", ColorStateList.valueOf(when { live -> tint; blurBmp != null -> 0; else -> s.bgWithAlpha }))
-            if (blurBmp != null) { root.setViewVisibility(R.id.w_blur, android.view.View.VISIBLE); root.setImageViewBitmap(R.id.w_blur, blurBmp) }
-            else root.setViewVisibility(R.id.w_blur, android.view.View.GONE)
+            // the pages are opaque: the lyrics wait right behind the player
+            val solid = ColorStateList.valueOf(s.bg or (0xFF shl 24))
+            root.setColorStateList(R.id.w_root, "setBackgroundTintList", solid)
+            root.setViewVisibility(R.id.w_blur, android.view.View.GONE)
             root.setViewOutlinePreferredRadius(R.id.w_root, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
             // every tap inside the pages goes through one template (the system's rule for scrolling widgets)
             root.setPendingIntentTemplate(R.id.w_list, PendingIntent.getBroadcast(ctx, 50, Intent(ctx, MusicWidget::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE))
 
             val player = fill(ctx, RemoteViews(ctx.packageName, if (wdp >= 230) R.layout.widget_wide else R.layout.widget), s, n, null, cover, list = true)
-            player.setViewLayoutHeight(R.id.w_box, hdp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+            player.setColorStateList(R.id.w_root, "setBackgroundTintList", solid)
+            player.setViewVisibility(R.id.w_strut, android.view.View.INVISIBLE); player.setViewVisibility(R.id.w_strut2, android.view.View.INVISIBLE)
 
             val lv = RemoteViews(ctx.packageName, R.layout.widget_lyrics)
-            lv.setViewLayoutHeight(R.id.w_lbox, hdp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+            lv.setColorStateList(R.id.w_lroot, "setBackgroundTintList", solid)
+            lv.setViewOutlinePreferredRadius(R.id.w_lroot, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
             lv.setImageViewBitmap(R.id.w_lcover, cover)
             lv.setViewOutlinePreferredRadius(R.id.w_lcover, 6f, TypedValue.COMPLEX_UNIT_DIP)
             lv.setTextViewText(R.id.w_ltitle, n.title + if (n.artist.isNotBlank()) " · ${n.artist}" else "")
             lv.setTextColor(R.id.w_ltitle, (s.fg and 0x00FFFFFF) or (0xCC shl 24))
             lv.setOnClickFillInIntent(R.id.w_lhead, Intent().setAction(OPEN))
-            // the window of lines around the one being sung, as many as fit
-            val pos = n.position()
-            val cur = lines.indexOfLast { it.first <= pos + 250 }.coerceAtLeast(0)
-            val fit = ((hdp - 54) / 24).coerceIn(2, LINE_IDS.size)
-            val start = (cur - 1).coerceIn(0, (lines.size - fit).coerceAtLeast(0))
+            // the line being sung second from the top, bright; the others dimmer the further they are
+            val cur = lineAt(lines, lyricPos(n))
+            // the sung line may take two rows, the others one: nothing cut in half at the bottom
+            val fit = (1 + (hdp - 58 - 48) / 24).coerceIn(2, LINE_IDS.size)
+            val start = (cur - 1).coerceIn(0, (lines.size - 2).coerceAtLeast(0))
             val hi = if (s.pill) s.accent else s.fg
             LINE_IDS.forEachIndexed { k, vid ->
                 val li = start + k
@@ -617,14 +673,20 @@ class MusicWidget : AppWidgetProvider() {
                 lv.setViewVisibility(vid, android.view.View.VISIBLE)
                 lv.setTextViewText(vid, lines[li].second.ifBlank { "♪" })
                 val now = li == cur
-                lv.setTextColor(vid, if (now) hi else (s.fg and 0x00FFFFFF) or ((if (li < cur) 0x40 else 0x70) shl 24))
-                lv.setTextViewTextSize(vid, TypedValue.COMPLEX_UNIT_SP, if (now) 16f else 13f)
+                lv.setInt(vid, "setMaxLines", if (now) 2 else 1)
+                val alpha = if (li < cur) 0x4D else (0xA6 - 0x18 * (li - cur - 1)).coerceAtLeast(0x4D)
+                lv.setTextColor(vid, if (now) hi else (s.fg and 0x00FFFFFF) or (alpha shl 24))
+                lv.setTextViewTextSize(vid, TypedValue.COMPLEX_UNIT_SP, if (now) 17f else 13f)
                 // tap a line: jump there in the song
                 lv.setOnClickFillInIntent(vid, Intent().setAction(SEEK).putExtra("ms", lines[li].first))
             }
-            val next = lines.getOrNull(cur + 1)?.first
-            lyricNext = if (next != null && n.playing) (next - pos).coerceIn(150, 3000) else 0L
 
+            // the empty parts of a page open the app too (else the StackView draws a blue outline when they're touched)
+            player.setOnClickFillInIntent(R.id.w_box, Intent().setAction(OPEN))
+            lv.setOnClickFillInIntent(R.id.w_lbox, Intent().setAction(OPEN))
+            // the pager is upside down (see widget_list.xml): its pages are turned back
+            player.setFloat(R.id.w_root, "setScaleY", -1f); lv.setFloat(R.id.w_lroot, "setScaleY", -1f)
+            // no loop: a looping StackView loses its pages after an update (Android bug)
             val items = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(2)
                 .addItem(1, player).addItem(2, lv).build()
             root.setRemoteAdapter(R.id.w_list, items)

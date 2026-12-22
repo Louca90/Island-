@@ -85,10 +85,16 @@ object Spotify {
     val authError = MutableStateFlow<String?>(null)
     /** The login predates the library permissions: reconnect once to see every playlist. */
     val needsReconnect = MutableStateFlow(false)
+    /** Older logins can't read the last songs played on other devices (weekly recap). */
+    val needsHistory = MutableStateFlow(false)
+    private fun historyMissing(granted: String) = "user-read-recently-played" !in granted.split(' ')
     private fun hasScopes(granted: String) = "playlist-read-private" in granted.split(' ')
     /** Lyrics: in the player and in the widget (can be turned off in the settings). */
     val lyricsOn = MutableStateFlow(true)
     fun setLyrics(on: Boolean) { lyricsOn.value = on; prefs.edit().putBoolean("lyrics", on).apply(); MusicWidget.updateAll(app) }
+    /** Lyrics earlier (+) or later (−), in ms: some speakers and earbuds play the sound late. */
+    val lyricsShift = MutableStateFlow(0)
+    fun setLyricsShift(ms: Int) { lyricsShift.value = ms.coerceIn(-2000, 2000); prefs.edit().putInt("lyricsShift", lyricsShift.value).apply(); MusicWidget.updateAll(app) }
     /** Background reacts to the bass (needs the microphone permission). */
     val bassOn = MutableStateFlow(true)
     fun setBass(on: Boolean) { bassOn.value = on; prefs.edit().putBoolean("bass", on).apply() }
@@ -107,8 +113,10 @@ object Spotify {
         signedIn.value = !prefs.getString("refresh", null).isNullOrBlank()
         bassOn.value = prefs.getBoolean("bass", true)
         lyricsOn.value = prefs.getBoolean("lyrics", true)
+        lyricsShift.value = prefs.getInt("lyricsShift", 0)
         loadLibrary()
         needsReconnect.value = signedIn.value && !hasScopes(prefs.getString("granted", "") ?: "")
+        needsHistory.value = signedIn.value && historyMissing(prefs.getString("granted", "") ?: "")
         AudioStateHolder.am = app.getSystemService(android.media.AudioManager::class.java)
     }
 
@@ -131,16 +139,21 @@ object Spotify {
     const val REDIRECT = "http://127.0.0.1:$PORT/callback"
 
     private const val SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing " +
-        "user-library-read user-library-modify playlist-read-private playlist-read-collaborative"
+        "user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-read-recently-played"
 
     /**
      * Opens the Spotify sign-in page. Spotify only accepts https or a loopback IP as redirect, so the app
      * listens on 127.0.0.1 (random port — allowed for loopback) for the browser coming back with the code.
      */
+    /** The sign-in page is open in the browser: the app must stay alive to receive its answer. */
+    @Volatile var signingIn = false
+        private set
+
     fun signIn(ctx: Context) {
         val id = clientId.value
         if (id.isBlank()) { authError.value = "Colle d'abord ton Client ID."; return }
         authError.value = null
+        signingIn = true
         val verifier = randomString(64)
         val challenge = Base64.encodeToString(
             MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()),
@@ -149,7 +162,7 @@ object Spotify {
         val state = randomString(16)
         scope.launch(Dispatchers.IO) {
             val server = runCatching { ServerSocket(PORT, 1, InetAddress.getByName("127.0.0.1")).apply { reuseAddress = true } }.getOrElse {
-                authError.value = "Le port $PORT est déjà utilisé, ferme l'app et réessaie."; return@launch
+                signingIn = false; authError.value = "Le port $PORT est déjà utilisé, ferme l'app et réessaie."; return@launch
             }
             val redirect = REDIRECT
             val url = "https://accounts.spotify.com/authorize?response_type=code" +
@@ -186,6 +199,7 @@ object Spotify {
                 authError.value = "Connexion pas terminée (délai dépassé)."
             } finally {
                 runCatching { server.close() }
+                signingIn = false
             }
         }
     }
@@ -207,7 +221,7 @@ object Spotify {
     private fun saveTokens(r: JSONObject) {
         access = r.getString("access_token")
         // what this login is allowed to do: older logins can't read private playlists (that's why only « Titres likés » showed)
-        r.optString("scope").takeIf { it.isNotBlank() }?.let { prefs.edit().putString("granted", it).apply(); needsReconnect.value = !hasScopes(it) }
+        r.optString("scope").takeIf { it.isNotBlank() }?.let { prefs.edit().putString("granted", it).apply(); needsReconnect.value = !hasScopes(it); needsHistory.value = historyMissing(it) }
         expires = System.currentTimeMillis() + r.optLong("expires_in", 3600) * 1000 - 60_000
         val e = prefs.edit().putString("access", access).putLong("expires", expires)
         r.optString("refresh_token").takeIf { it.isNotBlank() }?.let { e.putString("refresh", it) }
@@ -258,7 +272,10 @@ object Spotify {
 
     /** Reads the player. 204 = nothing playing anywhere (Spotify closed or killed on every device). */
     suspend fun refresh() {
+        val asked = System.currentTimeMillis()
         val r = call("GET", "/me/player?additional_types=episode") ?: return
+        // Spotify read the position about halfway between our question and its answer
+        val readAt = System.currentTimeMillis().let { it - ((it - asked) / 2).coerceIn(0, 400) }
         when (r.code) {
             204 -> { playback.value = null; problem.value = Problem.NO_DEVICE }
             200 -> {
@@ -267,7 +284,7 @@ object Spotify {
                     track = j.optJSONObject("item")?.let(::parseTrack),
                     playing = j.optBoolean("is_playing"),
                     progressMs = j.optLong("progress_ms"),
-                    at = System.currentTimeMillis(),
+                    at = readAt,
                     shuffle = j.optBoolean("shuffle_state"),
                     repeat = when (j.optString("repeat_state")) { "context" -> 1; "track" -> 2; else -> 0 },
                     device = j.optJSONObject("device")?.let(::parseDevice),
@@ -279,6 +296,7 @@ object Spotify {
                 problem.value = Problem.NONE
                 if (old?.device != null && pb.device != null && old.device.id != pb.device.id) announceDevice(pb.device)
                 if (old?.track?.id != pb.track?.id || old?.playing != pb.playing || old?.device?.id != pb.device?.id) MusicWidget.updateAll(app)
+                runCatching { History.observe(app, NowSource.current()) }
                 if (old?.track?.id != pb.track?.id) { wantSeek = null; refreshQueue(); refreshLiked() }
             }
         }
@@ -318,6 +336,11 @@ object Spotify {
     private fun keepOptimistic(n: Playback, old: Playback?): Playback {
         val now = System.currentTimeMillis()
         var r = n
+        // same song still playing and only network jitter apart: settle in between instead of jumping
+        if (old != null && old.playing && n.playing && old.track?.id == n.track?.id) {
+            val d = n.position(now) - old.position(now)
+            if (kotlin.math.abs(d) < 600) r = r.copy(progressMs = n.progressMs - d * 2 / 3)
+        }
         wantPlaying?.let { w -> if (now < wantPlayingUntil && n.playing != w) r = r.copy(playing = w, progressMs = old?.position(now) ?: n.progressMs, at = now) else wantPlaying = null }
         wantShuffle?.let { w -> if (now < wantShuffleUntil && n.shuffle != w) r = r.copy(shuffle = w) else wantShuffle = null }
         wantRepeat?.let { w -> if (now < wantRepeatUntil && n.repeat != w) r = r.copy(repeat = w) else wantRepeat = null }
@@ -434,6 +457,32 @@ object Spotify {
 
     fun playContext(uri: String) = scope.launch {
         call("PUT", "/me/player/play" + deviceParam(), JSONObject().put("context_uri", uri).toString()); after(600)
+    }
+
+    fun playTracks(uris: List<String>) = scope.launch {
+        call("PUT", "/me/player/play" + deviceParam(), JSONObject().put("uris", JSONArray(uris)).toString()); after(600)
+    }
+
+    /** The last 50 songs played on this account, any device, with the time of each. */
+    suspend fun recentPlays(): List<Pair<Long, Track>>? {
+        if (!signedIn.value || needsHistory.value) return null
+        val r = call("GET", "/me/player/recently-played?limit=50") ?: return null
+        if (r.code != 200) return null
+        val a = JSONObject(r.body).optJSONArray("items") ?: return null
+        return (0 until a.length()).mapNotNull { i ->
+            val j = a.optJSONObject(i) ?: return@mapNotNull null
+            val at = runCatching { java.time.Instant.parse(j.getString("played_at")).toEpochMilli() }.getOrNull() ?: return@mapNotNull null
+            j.optJSONObject("track")?.let { at to parseTrack(it) }
+        }
+    }
+
+    /** The cover of a song noted without one. */
+    suspend fun coverOf(uri: String): String? {
+        val id = uri.takeIf { it.startsWith("spotify:track:") }?.substringAfterLast(':') ?: return null
+        prefs.getString("cov_$id", null)?.let { return it }
+        val r = call("GET", "/tracks/$id") ?: return null
+        if (r.code != 200) return null
+        return parseTrack(JSONObject(r.body)).let { it.thumb ?: it.image }?.also { prefs.edit().putString("cov_$id", it).apply() }
     }
 
     /** Liked songs: played as a list, starting at [start]. */

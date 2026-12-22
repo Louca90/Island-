@@ -10,8 +10,8 @@ android {
         applicationId = "com.louca.islandmusic"
         minSdk = 31
         targetSdk = 35
-        versionCode = 49
-        versionName = "1.48"
+        versionCode = 50
+        versionName = "1.49"
     }
     signingConfigs {
         create("island") {
@@ -35,6 +35,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    testOptions { unitTests { isIncludeAndroidResources = true; all { it.setForkEvery(1) } } }  // Compose keeps its clock between tests
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
@@ -47,4 +48,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    // the widget's real views, run on this computer (no phone needed)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

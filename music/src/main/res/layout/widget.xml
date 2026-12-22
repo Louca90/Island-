@@ -8,6 +8,9 @@
     android:backgroundTint="#FF0E0F12"
     android:clipToOutline="true">
     <!-- "One UI" blur: the piece of wallpaper under the widget, blurred and tinted by the app -->
+    <!-- only used inside the swiped pages: forces the page to take its whole card -->
+    <FrameLayout android:id="@+id/w_strut" android:layout_width="2000dp" android:layout_height="2000dp" android:visibility="gone" />
+    <FrameLayout android:id="@+id/w_strut2" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone" />
     <ImageView android:id="@+id/w_blur" android:layout_width="match_parent" android:layout_height="match_parent"
         android:scaleType="fitXY" android:visibility="gone" />
     <LinearLayout

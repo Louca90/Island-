@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- lyrics page: a tiny cover and the song on top, then the lines, the one being sung brighter and bigger -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_lroot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/wbg"
+    android:clipToOutline="true">
+    <!-- only used inside the swiped pages: forces the page to take its whole card -->
+    <FrameLayout android:id="@+id/w_lstrut" android:layout_width="2000dp" android:layout_height="2000dp" android:visibility="invisible" />
+    <FrameLayout android:id="@+id/w_lstrut2" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="invisible" />
+<LinearLayout
     android:id="@+id/w_lbox"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -47,3 +56,4 @@
             android:layout_marginTop="3dp" android:maxLines="2" android:ellipsize="end" android:textSize="13sp"
             android:textStyle="bold" android:textColor="#66FFFFFF" />
 </LinearLayout>
+</FrameLayout>

@@ -131,6 +131,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -213,8 +214,25 @@ class MainActivity : ComponentActivity() {
     /** No status bar, no navigation bar: swipe from an edge to see them for a moment. */
     override fun onResume() {
         super.onResume()
+        Updater.visible = true
+        updateLater.removeCallbacksAndMessages(null)
         Updater.pendingConfirm?.let { i -> Updater.pendingConfirm = null; runCatching { startActivity(i) } }
-        Spotify.scope.launch { Updater.check(this@MainActivity, opened = true) }
+        // back from the settings with the permission just granted: install at once
+        val granted = Updater.canInstall(this)
+        val justGranted = granted && !couldInstall && Updater.ready.value
+        couldInstall = granted
+        Spotify.scope.launch { Updater.check(applicationContext, opened = true, now = justGranted) }
+    }
+
+    private var couldInstall = true
+    private val updateLater = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Left the app with an update waiting: install it a bit later (not during the Spotify sign-in in the browser). */
+    override fun onStop() {
+        super.onStop()
+        Updater.visible = false
+        if (Updater.ready.value && Spotify.signedIn.value && !Spotify.signingIn)
+            updateLater.postDelayed({ Spotify.scope.launch { Updater.check(applicationContext) } }, 20_000)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -498,6 +516,9 @@ private fun PlayerScreen() {
         AnimatedVisibility(libOpen, enter = fadeIn(tween(220)) + androidx.compose.animation.slideInVertically { it / 10 }, exit = fadeOut(tween(200))) {
             LibrarySheet { AppUi.library.value = false }
         }
+        val recapFrom by AppUi.recap.collectAsState()
+        recapFrom?.let { RecapPage(it) { AppUi.recap.value = null } }
+        UpdateBanner(Modifier.align(Alignment.BottomCenter))
         PcSheets()  // guide can open from the settings: keep it above them
     }
 }
@@ -841,12 +862,13 @@ private fun LyricsPanel(t: Track, pb: Playback, big: Boolean) {
     var frame by remember { mutableLongStateOf(0L) }
     LaunchedEffect(pb.playing) { while (pb.playing) withFrameMillis { frame = it } }
     frame.let { }
+    val shift by Spotify.lyricsShift.collectAsState()
     val ly = state?.takeIf { it.first == t.id }?.second
     when {
         state == null || state?.first != t.id -> Center("Recherche des paroles…")
         ly == null -> Center("Pas de paroles trouvées pour ce titre")
         ly.instrumental -> Center("Instrumental ♪")
-        ly.synced != null -> Karaoke(ly.synced, pb.position(), big)
+        ly.synced != null -> Karaoke(ly.synced, pb.position() + shift, big)
         else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp)) {
             Text("Paroles non synchronisées", color = Color.White.copy(alpha = .4f), fontSize = 13.sp)
             Spacer(Modifier.height(10.dp))
@@ -1831,6 +1853,8 @@ private object AppUi {
     val settings = kotlinx.coroutines.flow.MutableStateFlow(false)
     val widget = kotlinx.coroutines.flow.MutableStateFlow(false)
     val library = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** The weekly recap, growing from the card that was touched (its place on screen). */
+    val recap = kotlinx.coroutines.flow.MutableStateFlow<androidx.compose.ui.geometry.Rect?>(null)
     /** Ask the main pager to show a page (0 player, 1 clock, 2 PC). */
     val goPage = kotlinx.coroutines.flow.MutableStateFlow(-1)
 }
@@ -1965,7 +1989,19 @@ private fun SettingsScreen(close: () -> Unit) {
             }
         },
         SetGroup("Paroles", if (lyricsOnS) "Dans le lecteur et le widget" else "Désactivées", MIcons.Rounded.Lyrics, Color(0xFFFF375F)) {
-            SwitchRow("Afficher les paroles", "l'onglet Paroles du lecteur et la page paroles du widget (en faisant défiler)", lyricsOnS) { Spotify.setLyrics(it) }
+            SwitchRow("Afficher les paroles", "l'onglet Paroles du lecteur et la page paroles du widget (balaie vers le haut)", lyricsOnS) { Spotify.setLyrics(it) }
+            val shift by Spotify.lyricsShift.collectAsState()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Décalage", color = Color.White, fontSize = 15.sp)
+                    Text(if (shift == 0) "aucun" else (if (shift > 0) "+" else "−") + String.format(fr, "%.1f s", kotlin.math.abs(shift) / 1000f) + (if (shift > 0) " plus tôt" else " plus tard"),
+                        color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
+                }
+                Pill("−", Color.White.copy(alpha = .1f), Color.White) { Spotify.setLyricsShift(Spotify.lyricsShift.value - 100) }
+                Pill("+", Color.White.copy(alpha = .1f), Color.White) { Spotify.setLyricsShift(Spotify.lyricsShift.value + 100) }
+            }
+            Hint("Avec des écouteurs Bluetooth le son arrive un peu en retard : mets − si les paroles passent trop tôt.")
+            Hint("Dans le widget, la page paroles n'existe que si la chanson a des paroles synchronisées.")
         },
         SetGroup("Fond animé", if (bassOn) "Réagit aux basses" else "Suit la pochette", MIcons.Rounded.GraphicEq, Color(0xFFBF5AF2)) {
             SwitchRow("Réagit aux basses", "si le son vient d'un autre appareil, le micro écoute la pièce (rien n'est enregistré)", bassOn) { on ->
@@ -1979,12 +2015,10 @@ private fun SettingsScreen(close: () -> Unit) {
         },
         SetGroup("Mises à jour", "Island Music ${Updater.versionName(ctx)}", MIcons.Rounded.SystemUpdate, Color(0xFF30D158)) {
             Text("Island Music ${Updater.versionName(ctx)}" + (if (upd.isNotBlank()) " · $upd" else ""), color = Color.White, fontSize = 15.sp)
-            SwitchRow("Mise à jour automatique", "vérifie à chaque ouverture et toutes les 20 min, puis s'installe", auto) { Updater.setAuto(ctx, it) }
+            SwitchRow("Mise à jour automatique", "vérifie toutes les 2 h même app fermée, et s'installe quand tu quittes l'app", auto) { Updater.setAuto(ctx, it) }
             if (!canInstall) {
                 Hint("Autorise Island Music à installer des applis, une seule fois : ensuite les mises à jour se font sans rien demander.", warn = true)
-                Pill("Autoriser", Color.White, Color.Black) {
-                    ctx.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")))
-                }
+                Pill("Autoriser", Color.White, Color.Black) { Updater.askPermission(ctx) }
             }
             Pill("Rechercher maintenant", Color.White.copy(alpha = .1f), Color.White, modifier = Modifier.fillMaxWidth()) {
                 scope.launch { Updater.check(ctx, manual = true) }
@@ -3649,7 +3683,7 @@ private fun Modifier.edgeBlur(top: Dp = 24.dp, bottom: Dp = 24.dp, radius: Dp = 
     val sharp = androidx.compose.ui.graphics.rememberGraphicsLayer()
     return this.drawWithContent {
         val h = size.height
-        if (h <= 0f) { drawContent(); return@drawWithContent }
+        if (h <= 0f || !drawContext.canvas.nativeCanvas.isHardwareAccelerated) { drawContent(); return@drawWithContent }
         val t = (top.toPx() / h).coerceIn(0f, .45f); val b = (bottom.toPx() / h).coerceIn(0f, .45f)
         content.record { this@drawWithContent.drawContent() }
         // the sharp content, fading out toward each edge
@@ -3738,7 +3772,7 @@ private fun LibraryButton() {
 }
 
 @Composable
-private fun LibrarySheet(close: () -> Unit) {
+internal fun LibrarySheet(close: () -> Unit) {
     val ctx = LocalContext.current
     val lists by Spotify.playlists.collectAsState()
     val albums by Spotify.albums.collectAsState()
@@ -3754,19 +3788,22 @@ private fun LibrarySheet(close: () -> Unit) {
     }
     Box(Modifier.fillMaxSize().background(Color(0xF00C0C0F)).pointerInput(Unit) { detectTapGestures { } }) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp, bottom = 12.dp)) {
+            val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val tabs: @Composable () -> Unit = {
+                TabPill("Tout", filter == 0) { filter = 0 }
+                TabPill("Playlists", filter == 1) { filter = 1 }
+                TabPill("Albums", filter == 2) { filter = 2 }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp, bottom = 12.dp)) {
                 Text("Bibliothèque", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (wide) tabs()  // little height: everything on one line
                 Tap(44.dp, "Fermer", close) {
                     Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
                         androidx.compose.material3.Icon(MIcons.Rounded.Close, null, tint = Color.White, modifier = Modifier.size(22.dp))
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-                TabPill("Tout", filter == 0) { filter = 0 }
-                TabPill("Playlists", filter == 1) { filter = 1 }
-                TabPill("Albums", filter == 2) { filter = 2 }
-            }
+            if (!wide) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 12.dp)) { tabs() }
             if (reconnect) Row(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(16.dp)).background(Color(0x332EC4B6))
                     .clickable { Spotify.signIn(ctx) }.padding(14.dp),
@@ -3775,7 +3812,14 @@ private fun LibrarySheet(close: () -> Unit) {
                 Text("Reconnecte Spotify une fois pour voir toutes tes playlists (même privées)", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
                 Text("Reconnecter", color = Green, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
-            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().edgeBlur(top = 8.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // one column on a phone held upright, two or three across the whole width in landscape
+            val full: androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope.() -> androidx.compose.foundation.lazy.grid.GridItemSpan =
+                { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }
+            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                androidx.compose.foundation.lazy.grid.GridCells.Adaptive(230.dp), Modifier.fillMaxSize().edgeBlur(top = 8.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp), horizontalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                item("recap", span = full) { RecapCard() }
                 if (filter != 2) item("liked") {
                     LibRow("Titres likés", "Playlist · $likedN titres", null, liked = true, i = 0) { play(null) }
                 }
@@ -3787,8 +3831,8 @@ private fun LibrarySheet(close: () -> Unit) {
                     val a = albums[i]
                     LibRow(a.name, "Album · ${a.artist}", a.image, i = i + 1) { play(a.uri) }
                 }
-                if (loading && lists.isEmpty()) item { Text("Chargement…", color = Color.White.copy(alpha = .5f), fontSize = 14.sp, modifier = Modifier.padding(16.dp)) }
-                item { Spacer(Modifier.height(30.dp)) }
+                if (loading && lists.isEmpty()) item(span = full) { Text("Chargement…", color = Color.White.copy(alpha = .5f), fontSize = 14.sp, modifier = Modifier.padding(16.dp)) }
+                item(span = full) { Spacer(Modifier.height(30.dp)) }
             }
         }
     }
@@ -3816,6 +3860,290 @@ private fun LibRow(title: String, sub: String, image: String?, liked: Boolean = 
         Column(Modifier.weight(1f)) {
             Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(sub, color = Color.White.copy(alpha = .55f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+// ---- updates: said on screen, never failing quietly
+
+@Composable
+private fun UpdateBanner(modifier: Modifier) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ready by Updater.ready.collectAsState()
+    val auto by Updater.auto.collectAsState()
+    val st by Updater.state.collectAsState()
+    var resumed by remember { mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { resumed++; onPauseOrDispose { } }
+    var hidden by remember { mutableStateOf(false) }
+    val allowed = remember(resumed) { Updater.canInstall(ctx) }
+    val snoozed = remember(resumed, hidden) { Updater.snoozed(ctx) }
+    val signedIn by Spotify.signedIn.collectAsState()
+    val show = auto && signedIn && !hidden && (if (allowed) ready else !snoozed)
+    AnimatedVisibility(show, modifier, enter = fadeIn(tween(260)) + androidx.compose.animation.slideInVertically(spring(.7f, 260f)) { it }, exit = fadeOut(tween(200)) + androidx.compose.animation.slideOutVertically { it / 2 }) {
+        Row(
+            Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(start = 16.dp, end = 16.dp, bottom = 26.dp).widthIn(max = 520.dp)
+                .clip(RoundedCornerShape(26.dp)).background(Color(0xF7202127)).padding(start = 18.dp, top = 12.dp, bottom = 12.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(if (!allowed) "Mises à jour automatiques" else "Mise à jour prête", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (!allowed) "Autorise Island Music une seule fois" else if (st == "Installation…") st else "Sinon elle s'installe quand tu quittes l'app",
+                    color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
+            }
+            Pill(if (!allowed) "Autoriser" else "Installer", Green, Color.Black) {
+                if (!allowed) Updater.askPermission(ctx) else scope.launch { Updater.check(ctx, now = true) }
+            }
+            Tap(36.dp, "Plus tard", { if (!allowed) Updater.snooze(ctx); hidden = true }) {
+                androidx.compose.material3.Icon(MIcons.Rounded.Close, null, tint = Color.White.copy(alpha = .5f), modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+// ---- the week in music
+
+private val RecapA = Color(0xFF7C5CFF)
+private val RecapB = Color(0xFFFF5C8A)
+
+private fun hm(ms: Long): String { val m = ms / 60_000; return if (m < 60) "$m min" else "${m / 60} h ${(m % 60).toString().padStart(2, '0')}" }
+private fun times(n: Int) = "$n écoute" + if (n > 1) "s" else ""
+
+/** The way in: a banner with the week's bars, on top of the library. The page grows out of it. */
+@Composable
+private fun RecapCard() {
+    val ctx = LocalContext.current
+    val v by History.version.collectAsState()
+    val r by produceState<Recap?>(null, v) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { recapOf(History.all(ctx), 0) } }
+    var at by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var down by remember { mutableStateOf(false) }
+    val open by AppUi.recap.collectAsState()
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 8.dp).enterBlur(0).jelly(down, .5f).onGloballyPositioned { at = it.boundsInRoot() }
+            .graphicsLayer { alpha = if (open != null) 0f else 1f }
+            .clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(listOf(RecapA, RecapB)))
+            .semantics { contentDescription = "Récap de la semaine"; role = Role.Button }
+            .pointerInput(Unit) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { AppUi.recap.value = at }) }
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Récap de la semaine", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(r?.takeIf { it.total > 0 }?.let { hm(it.total) + " d'écoute" + (it.artists.firstOrNull()?.let { a -> " · ${a.name}" } ?: "") } ?: "Tes titres, tes artistes, ton temps d'écoute",
+                color = Color.White.copy(alpha = .8f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(12.dp))
+        val days = r?.days ?: List(7) { 0L }
+        val max = (days.maxOrNull() ?: 0L).coerceAtLeast(1)
+        Row(Modifier.height(34.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
+            days.forEach { d ->
+                val h by animateFloatAsState(.14f + .86f * d / max, spring(.6f, 160f), label = "rb")
+                Box(Modifier.width(6.dp).fillMaxHeight(h.coerceIn(.1f, 1f)).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = .9f)))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RecapPage(from: androidx.compose.ui.geometry.Rect, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val p = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) { p.animateTo(1f, spring(.82f, 230f)) }
+    fun back() { scope.launch { p.animateTo(0f, spring(.92f, 380f)); close() } }
+    BackHandler { back() }
+    BoxWithConstraints(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
+        val to = androidx.compose.ui.geometry.Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+        val pv = p.value
+        MorphCard(from, to, pv, 24.dp, 0.dp, lerp(RecapA, Color(0xFF0B0D12), pv.coerceIn(0f, 1f))) {
+            val inA = ((pv - .45f) / .55f).coerceIn(0f, 1f)
+            if (inA > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = inA; translationY = (1f - inA) * 40f }.focusIn(inA)) { RecapContent { back() } }
+        }
+    }
+}
+
+@Composable
+private fun RecapContent(back: () -> Unit) {
+    val ctx = LocalContext.current
+    val v by History.version.collectAsState()
+    var week by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { runCatching { History.importRecent(ctx.applicationContext) } }
+    val r by produceState<Recap?>(null, v, week) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { recapOf(History.all(ctx), week) } }
+    val needs by Spotify.needsHistory.collectAsState()
+    val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 18.dp)) {
+        val tabs: @Composable () -> Unit = {
+            TabPill("7 derniers jours", week == 0) { week = 0 }
+            TabPill("Semaine d'avant", week == 1) { week = 1 }
+        }
+        Row(Modifier.padding(top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Tap(44.dp, "Retour", back) {
+                Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.Icon(MIcons.AutoMirrored.Rounded.ArrowBack, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+            }
+            Text("Ta semaine", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (wide) tabs()
+        }
+        if (!wide) Row(Modifier.padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { tabs() }
+        val rec = r
+        val reconnect: @Composable () -> Unit = {
+            if (needs) Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = .07f)).clickable { Spotify.signIn(ctx) }.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Reconnecte Spotify une fois pour compter aussi ce que tu écoutes sur le PC", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(10.dp))
+                Text("Reconnecter", color = Green, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        val since: @Composable () -> Unit = {
+            if (rec != null && rec.since > 0) Hint("Historique noté sur ce téléphone depuis le ${fmt("d MMMM", rec.since)}.")
+        }
+        if (rec == null) return@Column
+        if (rec.total == 0L) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.fillMaxWidth().enterBlur(0).clip(RoundedCornerShape(28.dp)).background(Color.White.copy(alpha = .06f)).padding(26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    androidx.compose.material3.Icon(MIcons.Rounded.GraphicEq, null, tint = RecapB, modifier = Modifier.size(44.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(if (week == 0) "Ça commence maintenant" else "Rien de noté cette semaine-là", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Écoute de la musique : l'app note tes titres et ton temps d'écoute au fur et à mesure.", color = Color.White.copy(alpha = .6f), fontSize = 14.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
+                reconnect()
+            }
+            return@Column
+        }
+        val scroll = Modifier.edgeBlur(top = 8.dp, bottom = 20.dp)
+        if (wide) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight().then(scroll).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                RecapTotal(rec, week); RecapStats(rec); reconnect(); since(); Spacer(Modifier.height(20.dp))
+            }
+            Column(Modifier.weight(1f).fillMaxHeight().then(scroll).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                RecapTracks(rec, week); RecapArtists(rec, week); Spacer(Modifier.height(20.dp))
+            }
+        } else Column(Modifier.fillMaxSize().then(scroll).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            RecapTotal(rec, week); RecapTracks(rec, week); RecapArtists(rec, week); RecapStats(rec); reconnect(); since(); Spacer(Modifier.height(30.dp))
+        }
+    }
+}
+
+/** The listening time counting up, and one bar per day growing like the deck's keys. */
+@Composable
+private fun RecapTotal(r: Recap, week: Int) {
+    val total by animateFloatAsState(r.total / 60_000f, tween(1100, easing = FastOutSlowInEasing), label = "rt")
+    var on by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { on = true }
+    var pick by remember(week) { mutableIntStateOf(-1) }
+    Column(Modifier.fillMaxWidth().enterBlur(1).clip(RoundedCornerShape(28.dp)).background(Brush.linearGradient(listOf(RecapA, RecapB))).padding(20.dp)) {
+        BlurSwap(if (pick < 0) "Temps d'écoute" else "Ce jour-là") { Text(it, color = Color.White.copy(alpha = .8f), fontSize = 14.sp) }
+        Text(if (pick < 0) hm((if (on) total else 0f).toLong() * 60_000) else hm(r.days[pick]), color = Color.White, fontSize = 44.sp, fontWeight = FontWeight.Bold, style = Num)
+        val diff = r.total - r.before
+        if (r.before > 0) Text((if (diff >= 0) "+" else "−") + hm(kotlin.math.abs(diff)) + " par rapport à la semaine d'avant", color = Color.White.copy(alpha = .8f), fontSize = 13.sp)
+        Spacer(Modifier.height(16.dp))
+        val max = (r.days.maxOrNull() ?: 0L).coerceAtLeast(1)
+        Row(Modifier.fillMaxWidth().height(110.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            r.days.forEachIndexed { i, d ->
+                val h by animateFloatAsState(if (on) .05f + .95f * d / max else .05f, spring(.55f, 130f - i * 8f), label = "day$i")
+                val a by animateFloatAsState(if (pick < 0 || pick == i) 1f else .4f, tween(200), label = "da$i")
+                Column(Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = "${r.dayNames[i]} : ${hm(d)}" }
+                    .pointerInput(i) { detectTapGestures { pick = if (pick == i) -1 else i } }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.fillMaxWidth().fillMaxHeight(h.coerceIn(.03f, 1f)).graphicsLayer { alpha = a }.clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = .92f)))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(r.dayNames[i], color = Color.White.copy(alpha = .85f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun recapCover(t: TopItem): android.graphics.Bitmap? {
+    val b by produceState(Covers.cached(t.image), t.image, t.uri) { value = Covers.load(t.image ?: runCatching { Spotify.coverOf(t.uri) }.getOrNull()) }
+    return b
+}
+
+@Composable
+private fun RecapTracks(r: Recap, week: Int) {
+    if (r.tracks.isEmpty()) return
+    val ctx = LocalContext.current
+    Column(Modifier.fillMaxWidth().enterBlur(3).clip(RoundedCornerShape(28.dp)).background(Color.White.copy(alpha = .06f)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Titres les plus écoutés", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        val max = r.tracks.maxOf { it.ms }.coerceAtLeast(1)
+        r.tracks.forEachIndexed { i, t ->
+            androidx.compose.runtime.key(week, t.name, t.sub) {
+                var down by remember { mutableStateOf(false) }
+                var on by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { delay(180L + 70L * i); on = true }
+                val w by animateFloatAsState(if (on) t.ms.toFloat() / max else 0f, spring(.7f, 120f), label = "tw")
+                Row(Modifier.fillMaxWidth().enterBlur(4 + i).jelly(down, .5f).pointerInput(t.uri) {
+                    detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = {
+                        if (t.uri.isNotBlank()) { Spotify.playTracks(listOf(t.uri)); toast(ctx, "Lecture : ${t.name}") }
+                    })
+                }, verticalAlignment = Alignment.CenterVertically) {
+                    Text("${i + 1}", color = Color.White.copy(alpha = if (i == 0) 1f else .5f), fontSize = 18.sp, fontWeight = FontWeight.Bold, style = Num, modifier = Modifier.width(24.dp))
+                    RecapPic(recapCover(t), RoundedCornerShape(10.dp), 50.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(t.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${times(t.plays)} · ${t.sub}", color = Color.White.copy(alpha = .55f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(5.dp))
+                        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = .08f))) {
+                            Box(Modifier.fillMaxWidth(w.coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Brush.horizontalGradient(listOf(RecapA, RecapB))))
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(hm(t.ms), color = Color.White.copy(alpha = .7f), fontSize = 12.sp, style = Num)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecapPic(b: android.graphics.Bitmap?, shape: androidx.compose.ui.graphics.Shape, size: Dp) {
+    Box(Modifier.size(size).clip(shape).background(Color.White.copy(alpha = .08f)), contentAlignment = Alignment.Center) {
+        if (b != null) Image(b.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else androidx.compose.material3.Icon(MIcons.Rounded.MusicNote, null, tint = Color.White.copy(alpha = .4f), modifier = Modifier.size(size * .42f))
+    }
+}
+
+@Composable
+private fun RecapArtists(r: Recap, week: Int) {
+    if (r.artists.isEmpty()) return
+    Column(Modifier.fillMaxWidth().enterBlur(6).clip(RoundedCornerShape(28.dp)).background(Color.White.copy(alpha = .06f)).padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("Artistes les plus écoutés", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 18.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            r.artists.forEachIndexed { i, a ->
+                androidx.compose.runtime.key(week, a.name) {
+                    Column(Modifier.width(92.dp).enterBlur(7 + i), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(contentAlignment = Alignment.BottomEnd) {
+                            RecapPic(recapCover(a), RoundedCornerShape(50), 84.dp)
+                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).background(if (i == 0) RecapB else Color(0xFF2A2B31)), contentAlignment = Alignment.Center) {
+                                Text("${i + 1}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(a.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(hm(a.ms), color = Color.White.copy(alpha = .55f), fontSize = 12.sp, style = Num)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecapStats(r: Recap) {
+    Row(Modifier.fillMaxWidth().enterBlur(9), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        listOf("${r.plays}" to "écoutes", "${r.distinct}" to "titres différents", (if (r.peakHour < 0) "—" else "${r.peakHour} h") to "ton heure préférée").forEach { (n, l) ->
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = .06f)).padding(vertical = 16.dp, horizontal = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                BlurSwap(n) { Text(it, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, style = Num) }
+                Text(l, color = Color.White.copy(alpha = .55f), fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2)
+            }
         }
     }
 }
