@@ -3,6 +3,9 @@ package com.louca.islandmusic
 import android.graphics.*
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.unit.dp
 import androidx.activity.compose.setContent
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +28,16 @@ abstract class Screens {
         File("build/screen-shots/$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    /** The player's button row as on a S23, with normal and with big text. */
+    @androidx.compose.runtime.Composable protected fun Rows() = androidx.compose.foundation.layout.Column {
+        for (scale in listOf(.85f, 1f, 1.3f)) for (w in listOf(320, 372)) {
+            val d = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 360 / 412f, scale)) {
+                TabRow(androidx.compose.ui.Modifier.width(w.dp).padding(vertical = 8.dp).background(androidx.compose.ui.graphics.Color(0xFF333333)), true, false, true, {}, {}) { TestExtras() }
+            }
+        }
+    }
+
     protected fun data() {
         val c = RuntimeEnvironment.getApplication()
         Spotify.init(c)
@@ -33,7 +46,8 @@ abstract class Screens {
         val f = File(c.filesDir, "plays.jsonl"); f.parentFile!!.mkdirs()
         f.writeText((0 until 160).joinToString("") { i ->
             val (t, a) = songs[(i * i + i / 3) % songs.size]
-            org.json.JSONObject().put("s", now - i * 2 * h - (i % 5) * 600_000).put("t", t).put("a", org.json.JSONArray(a)).put("m", 120_000 + (i * 37 % 90) * 1000).put("u", "").put("i", "").toString() + "\n" })
+            org.json.JSONObject().put("s", now - i * 2 * h - (i % 5) * 600_000).put("t", t).put("a", org.json.JSONArray(a)).put("m", 120_000 + (i * 37 % 90) * 1000).put("u", "").put("i", "test:$t").toString() + "\n" })
+        songs.forEachIndexed { k, (t, _) -> Covers.put("test:$t", Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.HSVToColor(floatArrayOf(k * 51f + 20, .7f, .7f))) }) }
         Spotify.playlists.value = (1..14).map { Spotify.Playlist("spotify:playlist:$it", "Playlist numéro $it", "Louca", null, it * 7) }
     }
 
@@ -43,7 +57,7 @@ abstract class Screens {
 @RunWith(RobolectricTestRunner::class)
 @Config(application = android.app.Application::class)
 class PortraitTest : Screens() {
-    @Test @Config(qualifiers = "w360dp-h780dp-port-xxhdpi") fun portrait() { data(); shoot("recap_port") { RecapPage(from) {} }; shoot("recap_port_mid", 230) { RecapPage(from) {} }; shoot("lib_port") { LibrarySheet {} } }
+    @Test @Config(qualifiers = "w360dp-h780dp-port-xxhdpi") fun portrait() { data(); shoot("recap_port") { RecapPage(from) {} }; shoot("recap_port_mid", 230) { RecapPage(from) {} }; shoot("lib_port") { LibrarySheet {} }; shoot("rows", 400) { Rows() } }
 }
 
 @RunWith(RobolectricTestRunner::class)

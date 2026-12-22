@@ -282,9 +282,9 @@ private fun remoteVolume(ctx: Context): Device? {
     return d.takeIf { it.supportsVolume && it.volume != null }
 }
 
-/** Spotify gives no id for "this phone": a smartphone that's active while this phone is playing music is us. */
+/** Spotify gives no id for "this phone": it has this phone's name (paused too), or it's a smartphone while this one plays music. */
 private fun isThisPhone(ctx: Context, d: Device): Boolean =
-    d.type.equals("Smartphone", true) && ctx.getSystemService(AudioManager::class.java).isMusicActive
+    d.type.equals("Smartphone", true) && (Spotify.isMe(d) || ctx.getSystemService(AudioManager::class.java).isMusicActive)
 
 // ------------------------------------------------------------------ app
 
@@ -622,12 +622,50 @@ private fun Portrait(pb: Playback, t: Track, cover: android.graphics.Bitmap?, ac
         Spacer(Modifier.height(10.dp))
         VolumeBar(pb)
         Spacer(Modifier.height(12.dp))
+        val lyricsOn by Spotify.lyricsOn.collectAsState()
+        TabRow(Modifier, lyricsOn, view == 1, view == 2, { view = if (view == 1) 0 else 1 }, { view = if (view == 2) 0 else 2 }, extras)
+    }
+}
+
+/**
+ * Lyrics / queue on the left, library, device and settings on the right. On a narrow screen, or with Android's big
+ * text, the words don't fit: they become icons, so the last button (settings) is never squeezed off the edge.
+ */
+@Composable
+internal fun TabRow(modifier: Modifier, lyrics: Boolean, onLyrics: Boolean, onQueue: Boolean, tapLyrics: () -> Unit, tapQueue: () -> Unit, extras: @Composable () -> Unit) {
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val d = LocalDensity.current
+        val words = (if (lyrics) listOf("Paroles") else emptyList()) + "File d'attente"
+        // the pills (text + 32 dp each), the three round buttons, the gaps
+        val need = with(d) { words.sumOf { measurer.measure(it, style, maxLines = 1).size.width }.toDp() } + 32.dp * words.size + 120.dp + 8.dp * (words.size + 3)
+        val text = need <= maxWidth
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            val lyricsOn by Spotify.lyricsOn.collectAsState()
-            if (lyricsOn) TabPill("Paroles", view == 1) { view = if (view == 1) 0 else 1 }
-            TabPill("File d'attente", view == 2) { view = if (view == 2) 0 else 2 }
+            if (text) {
+                if (lyrics) TabPill("Paroles", onLyrics, tapLyrics)
+                TabPill("File d'attente", onQueue, tapQueue)
+            } else {
+                if (lyrics) TabIcon("Paroles", MIcons.Rounded.Lyrics, onLyrics, tapLyrics)
+                TabIcon("File d'attente", MIcons.AutoMirrored.Rounded.QueueMusic, onQueue, tapQueue)
+            }
             Spacer(Modifier.weight(1f))
             extras()
+        }
+    }
+}
+
+/** The row's three buttons, for the screen tests. */
+@Composable
+internal fun TestExtras() { LibraryButton(); DeviceButton(Device("", "S23", "Smartphone", true, 50, true)) { }; GearButton { } }
+
+@Composable
+private fun TabIcon(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, on: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (on) Color.White else Color.White.copy(alpha = .1f), tween(220), label = "ti")
+    val fg by animateColorAsState(if (on) Color.Black else Color.White.copy(alpha = .85f), tween(220), label = "tj")
+    Tap(40.dp, label, onClick) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(18.dp)).background(bg), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.Icon(icon, null, tint = fg, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -651,14 +689,9 @@ private fun Landscape(pb: Playback, t: Track, cover: android.graphics.Bitmap?, a
         }
         Spacer(Modifier.width(36.dp))
         Column(Modifier.fillMaxHeight().weight(.54f)) {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                val lyricsOn by Spotify.lyricsOn.collectAsState()
-                LaunchedEffect(lyricsOn) { if (!lyricsOn) tab = 1 }
-                if (lyricsOn) TabPill("Paroles", tab == 0) { tab = 0 }
-                TabPill("File d'attente", tab == 1) { tab = 1 }
-                Spacer(Modifier.weight(1f))
-                extras()
-            }
+            val lyricsOn by Spotify.lyricsOn.collectAsState()
+            LaunchedEffect(lyricsOn) { if (!lyricsOn) tab = 1 }
+            TabRow(Modifier.padding(top = 8.dp), lyricsOn, tab == 0, tab == 1, { tab = 0 }, { tab = 1 }, extras)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 Crossfade(tab, animationSpec = tween(300), label = "tab") { if (it == 1) QueuePanel(pb) else LyricsPanel(t, pb, big = true) }
             }
@@ -835,9 +868,9 @@ private fun VolumeBar(pb: Playback) {
             when {
                 local -> "Volume du téléphone"
                 canRemote -> "Volume de ${dev.name}"
-                else -> "Spotify ne laisse pas régler le volume de ${dev.name}"
+                else -> "Volume non réglable sur ${dev.name}"
             },
-            color = Color.White.copy(alpha = .45f), fontSize = 12.sp, modifier = Modifier.padding(start = 30.dp),
+            color = Color.White.copy(alpha = .45f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 30.dp),
         )
     }
 }
@@ -1045,8 +1078,8 @@ private fun SpeakerIcon(color: Color, size: Dp, waves: Int) {
         }
         drawPath(p, color)
         val st = Stroke(w * .08f, cap = StrokeCap.Round)
-        if (waves >= 1) drawArc(color, -45f, 90f, false, Offset(w * .44f, w * .3f), Size(w * .4f, w * .4f), style = st)
-        if (waves >= 2) drawArc(color, -45f, 90f, false, Offset(w * .36f, w * .14f), Size(w * .72f, w * .72f), style = st)
+        if (waves >= 1) drawArc(color, -45f, 90f, false, Offset(w * .36f, w * .34f), Size(w * .32f, w * .32f), style = st)
+        if (waves >= 2) drawArc(color, -45f, 90f, false, Offset(w * .16f, w * .14f), Size(w * .72f, w * .72f), style = st)
     }
 }
 
@@ -2034,7 +2067,7 @@ private fun SettingsScreen(close: () -> Unit) {
         StillBackdrop(Modifier)
         Column(
             Modifier.align(Alignment.TopCenter).widthIn(max = 680.dp).fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
-                .edgeBlur(top = 10.dp, bottom = 24.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
+                .scrollBlurred(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp).graphicsLayer { alpha = 1f - p.value.coerceIn(0f, 1f) }) {
@@ -2072,7 +2105,7 @@ private fun SettingsScreen(close: () -> Unit) {
                     }
                     if (inA > 0f) Column(
                         Modifier.fillMaxSize().graphicsLayer { alpha = inA; translationY = (1f - inA) * 40f }.focusIn(inA)
-                            .windowInsetsPadding(WindowInsets.safeDrawing).edgeBlur(top = 10.dp, bottom = 24.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
+                            .windowInsetsPadding(WindowInsets.safeDrawing).scrollBlurred(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3674,9 +3707,10 @@ private fun LiquidSwitch(on: Boolean, set: (Boolean) -> Unit) {
 /**
  * Scroll edges like frosted glass: what goes under the top and bottom edges gets more and more blurred
  * and fades away, instead of being cut by a hard line. Drawn once, nothing is laid out twice.
+ * [topOn] / [bottomOn] (0..1): how much of it shows; nothing at all at the very top, where nothing is hidden.
  */
 @Composable
-private fun Modifier.edgeBlur(top: Dp = 24.dp, bottom: Dp = 24.dp, radius: Dp = 12.dp): Modifier {
+private fun Modifier.edgeBlur(top: Dp = 24.dp, bottom: Dp = 24.dp, radius: Dp = 12.dp, topOn: () -> Float = { 1f }, bottomOn: () -> Float = { 1f }): Modifier {
     val content = androidx.compose.ui.graphics.rememberGraphicsLayer()
     val blurred = androidx.compose.ui.graphics.rememberGraphicsLayer()
     val masked = androidx.compose.ui.graphics.rememberGraphicsLayer()
@@ -3685,13 +3719,15 @@ private fun Modifier.edgeBlur(top: Dp = 24.dp, bottom: Dp = 24.dp, radius: Dp = 
         val h = size.height
         if (h <= 0f || !drawContext.canvas.nativeCanvas.isHardwareAccelerated) { drawContent(); return@drawWithContent }
         val t = (top.toPx() / h).coerceIn(0f, .45f); val b = (bottom.toPx() / h).coerceIn(0f, .45f)
+        val kt = topOn().coerceIn(0f, 1f); val kb = bottomOn().coerceIn(0f, 1f)
+        if (kt == 0f && kb == 0f) { drawContent(); return@drawWithContent }
         content.record { this@drawWithContent.drawContent() }
         // the sharp content, fading out toward each edge
         sharp.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
         sharp.record {
             drawLayer(content)
             drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
-                0f to Color.Transparent, t to Color.Black, 1f - b to Color.Black, 1f to Color.Transparent,
+                0f to Color.Black.copy(alpha = 1f - kt), t to Color.Black, 1f - b to Color.Black, 1f to Color.Black.copy(alpha = 1f - kb),
             ), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
         }
         // a blurred copy, only near the edges
@@ -3702,8 +3738,8 @@ private fun Modifier.edgeBlur(top: Dp = 24.dp, bottom: Dp = 24.dp, radius: Dp = 
         masked.record {
             drawLayer(blurred)
             drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
-                0f to Color.Transparent, t * .35f to Color.Black.copy(alpha = .9f), t to Color.Transparent,
-                1f - b to Color.Transparent, 1f - b * .35f to Color.Black.copy(alpha = .9f), 1f to Color.Transparent,
+                0f to Color.Transparent, t * .35f to Color.Black.copy(alpha = .9f * kt), t to Color.Transparent,
+                1f - b to Color.Transparent, 1f - b * .35f to Color.Black.copy(alpha = .9f * kb), 1f to Color.Transparent,
             ), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
         }
         drawLayer(sharp)
@@ -3715,6 +3751,14 @@ private fun Modifier.edgeBlur(top: Dp = 24.dp, bottom: Dp = 24.dp, radius: Dp = 
  * The background of every page but the player: deep graphite, two soft lights, a fine grid that fades
  * downward and a light vignette. It doesn't move, so it never fights with what's on top.
  */
+
+/** [edgeBlur] on a scrolling column: each edge comes in as soon as something goes under it, and goes away at the end. */
+@Composable
+private fun Modifier.scrollBlurred(state: androidx.compose.foundation.ScrollState, top: Dp = 10.dp, bottom: Dp = 24.dp): Modifier {
+    val reach = with(LocalDensity.current) { 28.dp.toPx() }
+    return edgeBlur(top, bottom, topOn = { state.value / reach }, bottomOn = { (state.maxValue - state.value) / reach }).verticalScroll(state)
+}
+
 @Composable
 private fun StillBackdrop(modifier: Modifier) {
     Spacer(
@@ -3786,7 +3830,8 @@ internal fun LibrarySheet(close: () -> Unit) {
         if (uri == null) Spotify.playLiked() else Spotify.playContext(uri)
         close()
     }
-    Box(Modifier.fillMaxSize().background(Color(0xF00C0C0F)).pointerInput(Unit) { detectTapGestures { } }) {
+    // opaque: the player must not show through
+    Box(Modifier.fillMaxSize().background(Color(0xFF0B0D12)).pointerInput(Unit) { detectTapGestures { } }) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp)) {
             val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
             val tabs: @Composable () -> Unit = {
@@ -3815,8 +3860,13 @@ internal fun LibrarySheet(close: () -> Unit) {
             // one column on a phone held upright, two or three across the whole width in landscape
             val full: androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope.() -> androidx.compose.foundation.lazy.grid.GridItemSpan =
                 { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }
+            val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+            val reach = with(LocalDensity.current) { 28.dp.toPx() }
             androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                androidx.compose.foundation.lazy.grid.GridCells.Adaptive(230.dp), Modifier.fillMaxSize().edgeBlur(top = 8.dp, bottom = 20.dp),
+                androidx.compose.foundation.lazy.grid.GridCells.Adaptive(230.dp), Modifier.fillMaxSize().edgeBlur(top = 8.dp, bottom = 20.dp,
+                    topOn = { if (grid.firstVisibleItemIndex > 0) 1f else grid.firstVisibleItemScrollOffset / reach },
+                    bottomOn = { if (grid.canScrollForward) 1f else 0f }),
+                state = grid,
                 verticalArrangement = Arrangement.spacedBy(6.dp), horizontalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 item("recap", span = full) { RecapCard() }
@@ -3903,8 +3953,19 @@ private fun UpdateBanner(modifier: Modifier) {
 
 // ---- the week in music
 
-private val RecapA = Color(0xFF7C5CFF)
-private val RecapB = Color(0xFFFF5C8A)
+/** The recap wears the app's plain cards; its only colour is the week's most played cover's, kept soft. */
+private val RecapCardColor = Color(0xFF1D2027)
+@Composable
+private fun recapAccent(r: Recap?): Color {
+    val b = r?.tracks?.firstOrNull()?.let { recapCover(it) }
+    val c = remember(b) {
+        if (b == null) Color.White else {
+            val hsv = FloatArray(3); android.graphics.Color.colorToHSV(Covers.accent(b), hsv)
+            if (hsv[1] < .2f) Color.White else Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], hsv[1].coerceIn(.3f, .55f), .95f)))
+        }
+    }
+    return animateColorAsState(c, tween(500), label = "ra").value
+}
 
 private fun hm(ms: Long): String { val m = ms / 60_000; return if (m < 60) "$m min" else "${m / 60} h ${(m % 60).toString().padStart(2, '0')}" }
 private fun times(n: Int) = "$n écoute" + if (n > 1) "s" else ""
@@ -3921,24 +3982,26 @@ private fun RecapCard() {
     Row(
         Modifier.fillMaxWidth().padding(bottom = 8.dp).enterBlur(0).jelly(down, .5f).onGloballyPositioned { at = it.boundsInRoot() }
             .graphicsLayer { alpha = if (open != null) 0f else 1f }
-            .clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(listOf(RecapA, RecapB)))
+            .clip(RoundedCornerShape(24.dp)).background(RecapCardColor)
             .semantics { contentDescription = "Récap de la semaine"; role = Role.Button }
             .pointerInput(Unit) { detectTapGestures(onPress = { down = true; tryAwaitRelease(); down = false }, onTap = { AppUi.recap.value = at }) }
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        r?.tracks?.firstOrNull()?.let { RecapPic(recapCover(it), RoundedCornerShape(10.dp), 48.dp); Spacer(Modifier.width(14.dp)) }
         Column(Modifier.weight(1f)) {
-            Text("Récap de la semaine", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("Ta semaine", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             Text(r?.takeIf { it.total > 0 }?.let { hm(it.total) + " d'écoute" + (it.artists.firstOrNull()?.let { a -> " · ${a.name}" } ?: "") } ?: "Tes titres, tes artistes, ton temps d'écoute",
-                color = Color.White.copy(alpha = .8f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                color = Color.White.copy(alpha = .55f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(12.dp))
         val days = r?.days ?: List(7) { 0L }
+        val col = recapAccent(r)
         val max = (days.maxOrNull() ?: 0L).coerceAtLeast(1)
         Row(Modifier.height(34.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
             days.forEach { d ->
                 val h by animateFloatAsState(.14f + .86f * d / max, spring(.6f, 160f), label = "rb")
-                Box(Modifier.width(6.dp).fillMaxHeight(h.coerceIn(.1f, 1f)).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = .9f)))
+                Box(Modifier.width(6.dp).fillMaxHeight(h.coerceIn(.1f, 1f)).clip(RoundedCornerShape(3.dp)).background(if (d == max) col else Color.White.copy(alpha = .28f)))
             }
         }
     }
@@ -3954,7 +4017,7 @@ internal fun RecapPage(from: androidx.compose.ui.geometry.Rect, close: () -> Uni
     BoxWithConstraints(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
         val to = androidx.compose.ui.geometry.Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
         val pv = p.value
-        MorphCard(from, to, pv, 24.dp, 0.dp, lerp(RecapA, Color(0xFF0B0D12), pv.coerceIn(0f, 1f))) {
+        MorphCard(from, to, pv, 24.dp, 0.dp, lerp(RecapCardColor, Color(0xFF0B0D12), pv.coerceIn(0f, 1f))) {
             val inA = ((pv - .45f) / .55f).coerceIn(0f, 1f)
             if (inA > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = inA; translationY = (1f - inA) * 40f }.focusIn(inA)) { RecapContent { back() } }
         }
@@ -4004,7 +4067,7 @@ private fun RecapContent(back: () -> Unit) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.fillMaxWidth().enterBlur(0).clip(RoundedCornerShape(28.dp)).background(Color.White.copy(alpha = .06f)).padding(26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    androidx.compose.material3.Icon(MIcons.Rounded.GraphicEq, null, tint = RecapB, modifier = Modifier.size(44.dp))
+                    androidx.compose.material3.Icon(MIcons.Rounded.GraphicEq, null, tint = Color.White.copy(alpha = .7f), modifier = Modifier.size(44.dp))
                     Spacer(Modifier.height(12.dp))
                     Text(if (week == 0) "Ça commence maintenant" else "Rien de noté cette semaine-là", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
@@ -4015,15 +4078,14 @@ private fun RecapContent(back: () -> Unit) {
             }
             return@Column
         }
-        val scroll = Modifier.edgeBlur(top = 8.dp, bottom = 20.dp)
         if (wide) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            Column(Modifier.weight(1f).fillMaxHeight().then(scroll).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight().scrollBlurred(rememberScrollState(), 8.dp, 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 RecapTotal(rec, week); RecapStats(rec); reconnect(); since(); Spacer(Modifier.height(20.dp))
             }
-            Column(Modifier.weight(1f).fillMaxHeight().then(scroll).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight().scrollBlurred(rememberScrollState(), 8.dp, 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 RecapTracks(rec, week); RecapArtists(rec, week); Spacer(Modifier.height(20.dp))
             }
-        } else Column(Modifier.fillMaxSize().then(scroll).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        } else Column(Modifier.fillMaxSize().scrollBlurred(rememberScrollState(), 8.dp, 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             RecapTotal(rec, week); RecapTracks(rec, week); RecapArtists(rec, week); RecapStats(rec); reconnect(); since(); Spacer(Modifier.height(30.dp))
         }
     }
@@ -4036,24 +4098,26 @@ private fun RecapTotal(r: Recap, week: Int) {
     var on by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { on = true }
     var pick by remember(week) { mutableIntStateOf(-1) }
-    Column(Modifier.fillMaxWidth().enterBlur(1).clip(RoundedCornerShape(28.dp)).background(Brush.linearGradient(listOf(RecapA, RecapB))).padding(20.dp)) {
-        BlurSwap(if (pick < 0) "Temps d'écoute" else "Ce jour-là") { Text(it, color = Color.White.copy(alpha = .8f), fontSize = 14.sp) }
+    val col = recapAccent(r)
+    Column(Modifier.fillMaxWidth().enterBlur(1).clip(RoundedCornerShape(28.dp)).background(Color.White.copy(alpha = .06f)).padding(20.dp)) {
+        BlurSwap(if (pick < 0) "Temps d'écoute" else "Ce jour-là") { Text(it, color = Color.White.copy(alpha = .55f), fontSize = 14.sp) }
         Text(if (pick < 0) hm((if (on) total else 0f).toLong() * 60_000) else hm(r.days[pick]), color = Color.White, fontSize = 44.sp, fontWeight = FontWeight.Bold, style = Num)
         val diff = r.total - r.before
-        if (r.before > 0) Text((if (diff >= 0) "+" else "−") + hm(kotlin.math.abs(diff)) + " par rapport à la semaine d'avant", color = Color.White.copy(alpha = .8f), fontSize = 13.sp)
+        if (r.before > 0) Text((if (diff >= 0) "+" else "−") + hm(kotlin.math.abs(diff)) + " par rapport à la semaine d'avant", color = Color.White.copy(alpha = .55f), fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
         val max = (r.days.maxOrNull() ?: 0L).coerceAtLeast(1)
         Row(Modifier.fillMaxWidth().height(110.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             r.days.forEachIndexed { i, d ->
                 val h by animateFloatAsState(if (on) .05f + .95f * d / max else .05f, spring(.55f, 130f - i * 8f), label = "day$i")
-                val a by animateFloatAsState(if (pick < 0 || pick == i) 1f else .4f, tween(200), label = "da$i")
+                // one bar stands out: the day touched, else the week's best
+                val bar by animateColorAsState(if (if (pick < 0) d == max else pick == i) col else Color.White.copy(alpha = .16f), tween(240), label = "da$i")
                 Column(Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = "${r.dayNames[i]} : ${hm(d)}" }
                     .pointerInput(i) { detectTapGestures { pick = if (pick == i) -1 else i } }, horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-                        Box(Modifier.fillMaxWidth().fillMaxHeight(h.coerceIn(.03f, 1f)).graphicsLayer { alpha = a }.clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = .92f)))
+                        Box(Modifier.fillMaxWidth().fillMaxHeight(h.coerceIn(.03f, 1f)).clip(RoundedCornerShape(10.dp)).background(bar))
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text(r.dayNames[i], color = Color.White.copy(alpha = .85f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(r.dayNames[i], color = Color.White.copy(alpha = if (pick == i) 1f else .55f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -4073,6 +4137,7 @@ private fun RecapTracks(r: Recap, week: Int) {
     Column(Modifier.fillMaxWidth().enterBlur(3).clip(RoundedCornerShape(28.dp)).background(Color.White.copy(alpha = .06f)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Titres les plus écoutés", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         val max = r.tracks.maxOf { it.ms }.coerceAtLeast(1)
+        val col = recapAccent(r)
         r.tracks.forEachIndexed { i, t ->
             androidx.compose.runtime.key(week, t.name, t.sub) {
                 var down by remember { mutableStateOf(false) }
@@ -4092,7 +4157,7 @@ private fun RecapTracks(r: Recap, week: Int) {
                         Text("${times(t.plays)} · ${t.sub}", color = Color.White.copy(alpha = .55f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(5.dp))
                         Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = .08f))) {
-                            Box(Modifier.fillMaxWidth(w.coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Brush.horizontalGradient(listOf(RecapA, RecapB))))
+                            Box(Modifier.fillMaxWidth(w.coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(if (i == 0) col else Color.White.copy(alpha = .45f)))
                         }
                     }
                     Spacer(Modifier.width(10.dp))
@@ -4122,8 +4187,8 @@ private fun RecapArtists(r: Recap, week: Int) {
                     Column(Modifier.width(92.dp).enterBlur(7 + i), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(contentAlignment = Alignment.BottomEnd) {
                             RecapPic(recapCover(a), RoundedCornerShape(50), 84.dp)
-                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).background(if (i == 0) RecapB else Color(0xFF2A2B31)), contentAlignment = Alignment.Center) {
-                                Text("${i + 1}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).background(if (i == 0) Color.White else Color(0xFF2A2B31)), contentAlignment = Alignment.Center) {
+                                Text("${i + 1}", color = if (i == 0) Color.Black else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                         Spacer(Modifier.height(8.dp))

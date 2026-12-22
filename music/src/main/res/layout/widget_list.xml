@@ -44,7 +44,7 @@
     </LinearLayout>
     <!-- when the sound moves to another device: its animated icon and name, over the widget for a few seconds -->
     <FrameLayout
-        android:id="@+id/w_ov"
+        android:id="@+id/w_lov"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="@drawable/wbg"
@@ -52,15 +52,15 @@
         android:clipToOutline="true"
         android:visibility="gone">
         <!-- the player, blurred, behind the animation (a picture made by the app) -->
-        <ImageView android:id="@+id/w_ovblur" android:layout_width="match_parent" android:layout_height="match_parent"
-            android:scaleType="centerCrop" android:alpha="0.7" android:contentDescription="@null" />
+        <ImageView android:id="@+id/w_lovblur" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:scaleType="centerCrop" android:contentDescription="@null" />
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:gravity="center"
             android:orientation="vertical">
             <CheckBox
-                android:id="@+id/w_dev"
+                android:id="@+id/w_ldev"
                 android:layout_width="116dp"
                 android:layout_height="116dp"
                 android:layout_marginTop="-8dp"
@@ -69,10 +69,10 @@
                 android:clickable="false"
                 android:background="@drawable/dev_empty"
                 android:contentDescription="Appareil" />
-            <TextView android:id="@+id/w_devsmall" android:layout_width="wrap_content" android:layout_height="wrap_content" android:maxWidth="260dp" android:singleLine="true" android:ellipsize="end" android:paddingStart="10dp" android:paddingEnd="10dp"
+            <TextView android:id="@+id/w_ldevsmall" android:layout_width="wrap_content" android:layout_height="wrap_content" android:maxWidth="260dp" android:singleLine="true" android:ellipsize="end" android:paddingStart="10dp" android:paddingEnd="10dp"
                 android:layout_marginTop="2dp" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.1"
                 android:textAllCaps="true" android:textColor="#99FFFFFF" />
-            <TextView android:id="@+id/w_devname" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            <TextView android:id="@+id/w_ldevname" android:layout_width="wrap_content" android:layout_height="wrap_content"
                 android:maxWidth="260dp" android:singleLine="true" android:ellipsize="end"
                 android:textSize="16sp" android:textStyle="bold" android:textColor="#FFFFFFFF" />
         </LinearLayout>

@@ -45,13 +45,18 @@ data class WidgetStyle(
  */
 object WallColors {
     private var key = -1
+    private var readAt = 0L
     private var cached: Pair<Int, Int>? = null
 
     fun get(ctx: Context): Pair<Int, Int>? {
         val wm = android.app.WallpaperManager.getInstance(ctx)
         val id = runCatching { wm.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrDefault(0)
-        if (id == key && cached != null) return cached
-        val c = runCatching { wm.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrNull() ?: return null
+        // Android works the colours out a moment after the wallpaper changes: read them again now and then,
+        // or the previous wallpaper's would stay for good
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (id == key && cached != null && now - readAt < 10_000) return cached
+        val c = runCatching { wm.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrNull() ?: return cached
+        readAt = now
         val main = c.primaryColor.toArgb()
         val hsv = FloatArray(3); android.graphics.Color.colorToHSV(main, hsv)
         val bg = android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], (hsv[1] * .9f + .15f).coerceAtMost(.75f), .17f))
@@ -536,36 +541,57 @@ class MusicWidget : AppWidgetProvider() {
             main.postDelayed({ if (devAnim === a) { devAnim = null; updateAll(app) } }, 5100)
         }
 
-        /** The cover, very blurred and darkened into the widget's colour: the backdrop of the device animation. */
-        private fun blurredCover(s: WidgetStyle): Bitmap? {
-            val src = lastCover ?: return null
-            val small = Bitmap.createScaledBitmap(src, 24, 24, true).copy(Bitmap.Config.ARGB_8888, true)
-            repeat(3) { BlurBackground.boxBlur(small, 3) }
-            android.graphics.Canvas(small).drawColor((s.bg and 0x00FFFFFF) or (0xC4 shl 24))  // mostly the widget's colour, the cover only a hint
-            return Bitmap.createScaledBitmap(small, 160, 160, true)
+        /**
+         * The backdrop of the device animation: the cover's soft shapes, redrawn only in the colours chosen for the
+         * widget (its background, lightened a little toward the play button's colour), whatever the cover's own.
+         */
+        internal fun deviceBackdrop(src: Bitmap?, s: WidgetStyle): Bitmap {
+            val n = 24
+            val px = IntArray(n * n)
+            if (src != null) {
+                val small = Bitmap.createScaledBitmap(src, n, n, true).copy(Bitmap.Config.ARGB_8888, true)
+                repeat(3) { BlurBackground.boxBlur(small, 3) }
+                small.getPixels(px, 0, n, 0, 0, n, n)
+            } else px.fill(0xFF808080.toInt())
+            val l = FloatArray(px.size) { WidgetStyle.lum(px[it]) }
+            val lo = l.min(); val span = (l.max() - lo).coerceAtLeast(.04f)
+            val to = if (s.pill) s.accent else s.fg
+            val most = if (s.pill) .30f else .12f  // the text on top stays easy to read
+            for (k in px.indices) {
+                val t = (l[k] - lo) / span * most
+                fun mix(sh: Int) = ((s.bg shr sh and 255) + ((to shr sh and 255) - (s.bg shr sh and 255)) * t).toInt().coerceIn(0, 255)
+                px[k] = (0xFF shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
+            }
+            return Bitmap.createScaledBitmap(Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888), 160, 160, true)
         }
 
-        private fun dev(v: RemoteViews, s: WidgetStyle) {
+        /** [pages]: the overlay above the two pages. It has ids of its own: the player page inside holds one too, and an update would find that one first. */
+        private fun dev(v: RemoteViews, s: WidgetStyle, pages: Boolean = false) {
+            val ov = if (pages) R.id.w_lov else R.id.w_ov
+            val ovBlur = if (pages) R.id.w_lovblur else R.id.w_ovblur
+            val icon = if (pages) R.id.w_ldev else R.id.w_dev
+            val small = if (pages) R.id.w_ldevsmall else R.id.w_devsmall
+            val name = if (pages) R.id.w_ldevname else R.id.w_devname
             val a = devAnim
             if (a == null) {
-                v.setViewVisibility(R.id.w_ov, android.view.View.GONE)
-                v.setCompoundButtonChecked(R.id.w_dev, false)
+                v.setViewVisibility(ov, android.view.View.GONE)
+                v.setCompoundButtonChecked(icon, false)
                 return
             }
-            v.setViewVisibility(R.id.w_ov, android.view.View.VISIBLE)
-            // fully opaque, with the song's cover blurred behind, like the player going out of focus
-            v.setColorStateList(R.id.w_ov, "setBackgroundTintList", ColorStateList.valueOf(s.bg or (0xFF shl 24)))
-            if (!a.applied) blurredCover(s)?.let { v.setImageViewBitmap(R.id.w_ovblur, it) }
-            v.setViewOutlinePreferredRadius(R.id.w_ov, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
-            v.setColorStateList(R.id.w_dev, "setBackgroundTintList", ColorStateList.valueOf(s.fg))
+            v.setViewVisibility(ov, android.view.View.VISIBLE)
+            v.setColorStateList(ov, "setBackgroundTintList", ColorStateList.valueOf(s.bg or (0xFF shl 24)))
+            // every time, not just at the start: a colour changed (or a cover arriving) meanwhile shows at once
+            v.setImageViewBitmap(ovBlur, deviceBackdrop(lastCover, s))
+            v.setViewOutlinePreferredRadius(ov, s.radius.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+            v.setColorStateList(icon, "setBackgroundTintList", ColorStateList.valueOf(s.fg))
             // a new animation: put its drawable, then check the box, which plays it once
-            if (!a.applied) { v.setInt(R.id.w_dev, "setBackgroundResource", DEV_RES[a.kind] ?: R.drawable.sel_dev_phone) }
-            v.setCompoundButtonChecked(R.id.w_dev, true)
+            if (!a.applied) { v.setInt(icon, "setBackgroundResource", DEV_RES[a.kind] ?: R.drawable.sel_dev_phone) }
+            v.setCompoundButtonChecked(icon, true)
             val showText = android.os.SystemClock.elapsedRealtime() - a.start >= (TEXT_AT[a.kind] ?: 1600L) - 50
-            v.setTextViewText(R.id.w_devsmall, a.small); v.setTextViewText(R.id.w_devname, a.name)
-            v.setTextColor(R.id.w_devname, s.fg); v.setTextColor(R.id.w_devsmall, (s.fg and 0x00FFFFFF) or (0x99 shl 24))
+            v.setTextViewText(small, a.small); v.setTextViewText(name, a.name)
+            v.setTextColor(name, s.fg); v.setTextColor(small, (s.fg and 0x00FFFFFF) or (0x99 shl 24))
             val vis = if (showText) android.view.View.VISIBLE else android.view.View.INVISIBLE
-            v.setViewVisibility(R.id.w_devsmall, vis); v.setViewVisibility(R.id.w_devname, vis)
+            v.setViewVisibility(small, vis); v.setViewVisibility(name, vis)
         }
 
         // ---- lyrics page
@@ -690,7 +716,7 @@ class MusicWidget : AppWidgetProvider() {
             val items = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(2)
                 .addItem(1, player).addItem(2, lv).build()
             root.setRemoteAdapter(R.id.w_list, items)
-            dev(root, s)
+            dev(root, s, pages = true)
             return root
         }
 

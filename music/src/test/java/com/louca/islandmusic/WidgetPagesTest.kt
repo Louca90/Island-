@@ -126,6 +126,31 @@ class WidgetPagesTest {
         }
     }
 
+    /** The device animation's backdrop only holds the chosen colours, whatever the cover. */
+    @Test fun deviceBackdropFollowsTheColours() {
+        val cover = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED); Canvas(this).drawCircle(60f, 60f, 60f, android.graphics.Paint().apply { color = Color.GREEN }) }
+        val act = Robolectric.buildActivity(Activity::class.java).setup().get(); val d = act.resources.displayMetrics.density
+        val styles = listOf(style, style.copy(bg = 0xFF0F2E24.toInt(), accent = 0xFF7FE0B0.toInt()), style.copy(bg = 0xFFF4F2F7.toInt(), accent = 0xFFC9B6FF.toInt()), WidgetStyle())
+        val box = android.appwidget.AppWidgetHostView(act)
+        act.setContentView(FrameLayout(act).apply { addView(box, ViewGroup.LayoutParams((170 * d).toInt(), (190 * d).toInt())) })
+        MusicWidget.devAnim = MusicWidget.Companion.DevAnim("laptop", "Musique sur", "PC de Louca", SystemClock.elapsedRealtime() - 4000)
+        var v: View? = null
+        styles.forEachIndexed { k, s ->
+            val b = MusicWidget.deviceBackdrop(cover, s)
+            val c = b.getPixel(80, 80); val far = listOf(16, 8, 0).maxOf { sh -> Math.abs((c shr sh and 255) - (s.bg shr sh and 255)) }
+            assertTrue("close to the chosen background: $far", far < 70)
+            // changed while the animation shows: same views, new colours
+            val rv = MusicWidget.pagesViews(act, AppWidgetManager.getInstance(act), 1, s, now(9_500), null, cover, lines)
+            if (v == null) { v = rv.apply(act, box); box.addView(v) } else rv.reapply(act, v)
+            idle(1500); shot(box, "dev_$k")
+            assertEquals("the animation stays on top after an update", View.VISIBLE, box.findViewById<View>(R.id.w_lov).visibility)
+            assertEquals(s.fg, box.findViewById<TextView>(R.id.w_ldevname).currentTextColor)
+        }
+        MusicWidget.devAnim = null
+        MusicWidget.pagesViews(act, AppWidgetManager.getInstance(act), 1, style, now(9_500), null, cover, lines).reapply(act, v); idle()
+        assertEquals("and goes away", View.GONE, box.findViewById<View>(R.id.w_lov).visibility)
+    }
+
     @Test fun lyricParsing() {
         val l = LyricsFinder.parseLrc("[offset:+100]\n[00:10.50]Un <00:11.00>deux\n[00:12.00][00:20.00]Trois")
         assertEquals(listOf(10_400L to "Un deux", 11_900L to "Trois", 19_900L to "Trois"), l)

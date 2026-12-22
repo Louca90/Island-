@@ -627,6 +627,7 @@ object Covers {
     private val cache = LruCache<String, Bitmap>(60)
     private val lock = Mutex()
 
+    internal fun put(url: String, b: Bitmap) { cache.put(url, b) }
     fun cached(url: String?): Bitmap? = url?.let { cache.get(it) }
 
     suspend fun load(url: String?): Bitmap? {
