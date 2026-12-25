@@ -116,7 +116,12 @@ class MediaWatcher : NotificationListenerService() {
         }
     }
 
+    private var charger: Standby.Charger? = null
+
     override fun onListenerConnected() {
+        Standby.init(applicationContext)
+        charger?.stop()
+        charger = Standby.Charger(applicationContext, onPlaced = { Standby.open(applicationContext) }, onRemoved = { }).also { c -> runCatching { c.start() } }
         val m = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
         msm = m
         runCatching {
@@ -138,7 +143,10 @@ class MediaWatcher : NotificationListenerService() {
         }
     }
 
+    override fun onDestroy() { charger?.stop(); charger = null; super.onDestroy() }
+
     override fun onListenerDisconnected() {
+        charger?.stop(); charger = null
         runCatching { getSystemService(android.media.AudioManager::class.java).unregisterAudioDeviceCallback(outputs) }
         runCatching { unregisterReceiver(screen) }
         main.removeCallbacks(poll)

@@ -179,6 +179,7 @@ class MainActivity : ComponentActivity() {
         Spotify.init(this)
         Pc.init(this)
         Updater.init(this)
+        Standby.init(this)
         MediaWatcher.rebind(this)  // the widget's watcher, in case Android had stopped it
         enableEdgeToEdge()
         setShowWhenLocked(true)
@@ -190,26 +191,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); onIntent(intent) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); onIntent(intent) }
 
-    private var unplug: android.content.BroadcastReceiver? = null
+    private var charger: Standby.Charger? = null
 
-    /** Opened by Island on the wireless charger: wake the screen, stay on, close when unplugged. */
     private fun onIntent(i: Intent?) {
         // opened from the widget: remember where it sits, for its blurred background
         if (i?.getBooleanExtra("fromWidget", false) == true) i.sourceBounds?.let { BlurBackground.saveBounds(this, it) }
-        if (i?.getBooleanExtra("standby", false) != true) return
-        setTurnScreenOn(true)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (unplug == null) {
-            unplug = object : android.content.BroadcastReceiver() {
-                override fun onReceive(c: Context, it: Intent) { finish() }
-            }
-            registerReceiver(unplug, android.content.IntentFilter(Intent.ACTION_POWER_DISCONNECTED))
-        }
+        // the flag stays in the intent when Android recreates the app: only believe it while really on the charger
+        if (i?.getBooleanExtra(Standby.EXTRA, false) == true && Standby.onCharger(this)) enterStandby()
     }
 
-    override fun onDestroy() { unplug?.let { runCatching { unregisterReceiver(it) } }; super.onDestroy() }
+    /** Put on the wireless charger: wake the screen, landscape with the camera on the left, always on. */
+    private fun enterStandby() {
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // not SENSOR_LANDSCAPE: lying on a charger the phone can't tell which way it's turned
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        Standby.active.value = true
+        if (charger == null) charger = Standby.Charger(applicationContext, onPlaced = { }, onRemoved = { leaveStandby() }).also { it.start() }
+    }
+
+    /** Taken off the charger: back to the lock screen (or to whatever was there), and the phone sleeps as usual. */
+    private fun leaveStandby() {
+        charger?.stop(); charger = null
+        if (!Standby.active.value) return
+        Standby.active.value = false
+        setTurnScreenOn(false)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        intent?.removeExtra(Standby.EXTRA)
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) moveTaskToBack(true)
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
+    override fun onDestroy() { charger?.stop(); charger = null; Standby.active.value = false; super.onDestroy() }
 
     /** No status bar, no navigation bar: swipe from an edge to see them for a moment. */
     override fun onResume() {
@@ -438,8 +454,9 @@ private fun PlayerScreen() {
 
     // keep the screen on while it's shown in landscape (desk / charging stand)
     val act = ctx as? ComponentActivity
-    LaunchedEffect(landscape) {
-        if (landscape) act?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    val docked by Standby.active.collectAsState()
+    LaunchedEffect(landscape, docked) {
+        if (landscape || docked) act?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else act?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -465,7 +482,20 @@ private fun PlayerScreen() {
         PcLink()
         val goPage by AppUi.goPage.collectAsState()
         LaunchedEffect(goPage) { if (goPage >= 0) { pager.animateScrollToPage(goPage); AppUi.goPage.value = -1 } }
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        // on the charger: the player if music plays, else the clock
+        LaunchedEffect(docked) {
+            if (!docked) return@LaunchedEffect
+            AppUi.settings.value = false; AppUi.widget.value = false; AppUi.library.value = false; AppUi.recap.value = null; devicesOpen = false
+            val music = kotlinx.coroutines.withTimeoutOrNull(2500) { while (Spotify.playback.value?.playing != true) delay(100); true } == true
+            pager.scrollToPage(if (music) 0 else 1)
+        }
+        // hours on the same picture mark an OLED screen: everything moves by a hair every minute
+        var tick by remember { mutableIntStateOf(0) }
+        LaunchedEffect(docked) { tick = 0; while (docked) { delay(60_000); tick++ } }
+        val hair = with(LocalDensity.current) { 3.dp.toPx() }
+        val dx by animateFloatAsState(if (docked) hair * listOf(0, 1, 1, 0, -1, -1, -1, 0)[tick % 8] else 0f, tween(4000), label = "dx")
+        val dy by animateFloatAsState(if (docked) hair * listOf(0, 0, 1, 1, 1, 0, -1, -1)[tick % 8] else 0f, tween(4000), label = "dy")
+        Column(Modifier.fillMaxSize().graphicsLayer { translationX = dx; translationY = dy }.windowInsetsPadding(WindowInsets.safeDrawing)) {
         androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f)) { page ->
             Column(Modifier.fillMaxSize().padding(horizontal = if (landscape) 28.dp else 20.dp)) {
                 val openDevices = { devicesOpen = true; Spotify.scope.launch { Spotify.refreshDevices() }; Unit }
@@ -1943,6 +1973,8 @@ private fun SettingsScreen(close: () -> Unit) {
     val clientId by Spotify.clientId.collectAsState()
     val bassOn by Spotify.bassOn.collectAsState()
     val lyricsOnS by Spotify.lyricsOn.collectAsState()
+    val dockOn by Standby.enabled.collectAsState()
+    val dockReady = remember(resumed) { Standby.canShow(ctx) && MediaWatcher.granted(ctx) }
     val askMic = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { if (!it) Spotify.setBass(false) }
     // PC
@@ -2045,6 +2077,22 @@ private fun SettingsScreen(close: () -> Unit) {
         },
         SetGroup("Horloge", "${FaceNames.size} cadrans StandBy", MIcons.Rounded.Schedule, Color(0xFFFF453A)) {
             Hint("Fais défiler l'écran horloge de haut en bas pour changer de style (ça tourne en boucle). Appui long sur une horloge pour changer sa couleur.")
+        },
+        SetGroup("Charge sans fil", if (dockOn && dockReady) "L'app s'affiche sur le chargeur" else if (dockOn) "Autorisation à donner" else "Désactivé", MIcons.Rounded.BatteryChargingFull, Color(0xFF64D2FF)) {
+            SwitchRow("Afficher sur le chargeur", "posé sur la charge à induction, l'écran s'allume avec l'app en paysage, même verrouillé, et se ferme quand tu le retires", dockOn) { on ->
+                Standby.set(ctx, on)
+                if (on && !Standby.canShow(ctx)) Standby.askShow(ctx)
+            }
+            if (dockOn && !Standby.canShow(ctx)) {
+                Hint("Autorise « Apparaître au-dessus » : sans ça, Android empêche l'app de s'ouvrir toute seule.", warn = true)
+                Pill("Autoriser l'affichage", Color.White, Color.Black) { Standby.askShow(ctx) }
+            }
+            if (dockOn && !instant) {
+                Hint("Autorise l'accès aux notifications : c'est ce qui garde l'app éveillée pour voir le chargeur en veille.", warn = true)
+                Pill("Autoriser l'accès", Color.White, Color.Black) { MediaWatcher.openSettings(ctx) }
+            }
+            if (dockOn && !dockReady) Hint("Interrupteur grisé ? Infos de l'appli › ⋮ en haut à droite › Autoriser les paramètres restreints.")
+            Hint("Le téléphone se met en paysage, caméra à gauche. Le lecteur s'affiche si de la musique joue, sinon l'horloge.")
         },
         SetGroup("Mises à jour", "Island Music ${Updater.versionName(ctx)}", MIcons.Rounded.SystemUpdate, Color(0xFF30D158)) {
             Text("Island Music ${Updater.versionName(ctx)}" + (if (upd.isNotBlank()) " · $upd" else ""), color = Color.White, fontSize = 15.sp)
